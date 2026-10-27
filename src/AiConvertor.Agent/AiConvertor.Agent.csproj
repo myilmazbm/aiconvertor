@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Worker tarafı ajan (MR-14/MR-15): kayıt, sertifika yenileme, senkron istemcisi, şifreli yerel snapshot,
+       rapor/kalp atışı, toplu log gönderici. Gateway, Portal ve Integration ortak kullanır. -->
+  <ItemGroup>
+    <ProjectReference Include="../AiConvertor.Core/AiConvertor.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AiConvertor.Agent.Tests" />
+  </ItemGroup>
+
+</Project>

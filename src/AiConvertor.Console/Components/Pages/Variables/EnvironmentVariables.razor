@@ -1,0 +1,11 @@
+@page "/console/environments/{EnvironmentName}/variables"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["variables.environment.title"]</PageTitle>
+<h1>@T["variables.environment.title"] <code>@EnvironmentName</code></h1>
+@if (Valid)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    <p>@T["variables.environment.body"]</p>
+    <VariableTable Collection="@Collection" />
+}

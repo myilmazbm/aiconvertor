@@ -1,0 +1,22 @@
+<figure>
+    @if (Rows.Count == 0)
+    {
+        <p>@T["trace.no_spans"]</p>
+    }
+    else
+    {
+        <svg viewBox="@ViewBox" width="100%" aria-label="@T["trace.timeline"]">
+            @foreach (var row in Rows)
+            {
+                <g>
+                    <text x="0" y="@row.TextY">@row.Label</text>
+                    <rect x="@row.X" y="@row.BarY" width="@row.Width" height="@BarHeightText"></rect>
+                </g>
+            }
+        </svg>
+    }
+    @if (Trace.Truncated)
+    {
+        <figcaption>@T["trace.truncated"]</figcaption>
+    }
+</figure>

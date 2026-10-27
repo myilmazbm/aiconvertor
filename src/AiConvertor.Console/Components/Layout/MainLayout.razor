@@ -1,0 +1,28 @@
+@inherits LayoutComponentBase
+@using Microsoft.AspNetCore.Components.Forms
+<a class="skip" href="#main">@T["layout.skip"]</a>
+<header class="top">
+    <span class="brand">@T["app.name"]</span>
+    @if (User is not null)
+    {
+        <div class="account">
+            <span>@T["layout.user"] <strong>@User</strong></span>
+            <a href="/console/account/password">@T["layout.password"]</a>
+            <form method="post" action="/console/logout">
+                <AntiforgeryToken />
+                <input type="hidden" name="_handler" value="@LogoutForm" />
+                <button type="submit">@T["layout.logout"]</button>
+            </form>
+        </div>
+    }
+    <nav class="lang" aria-label="@T["layout.language"]">
+        <a href="@LanguageLink(ConsoleText.Turkish)" lang="tr" hreflang="tr">@T["layout.language.tr"]</a>
+        <a href="@LanguageLink(ConsoleText.English)" lang="en" hreflang="en">@T["layout.language.en"]</a>
+    </nav>
+</header>
+<div class="frame">
+    <NavMenu />
+    <main id="main">
+        @Body
+    </main>
+</div>

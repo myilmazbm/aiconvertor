@@ -1,0 +1,109 @@
+@page "/console/environments/{EnvironmentName}/workers"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Pages.Deployments
+@using AiConvertor.Console.Components.Shared
+@using Microsoft.AspNetCore.Components.Forms
+<PageTitle>@T["workers.title"]</PageTitle>
+<h1>@T["workers.title"] <code>@EnvironmentName</code></h1>
+@if (Valid)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    <p>@T["workers.body"]</p>
+    @if (Message is not null)
+    {
+        <p class="message" role="alert">@Message</p>
+    }
+    @if (Failure is not null)
+    {
+        <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+    }
+    @if (Items is { Count: 0 })
+    {
+        <p>@T["workers.empty"]</p>
+    }
+    <form method="post" @formname="@DeleteForm" @onsubmit="DeleteAsync">
+        <AntiforgeryToken />
+        @if (Items is { Count: > 0 } items)
+        {
+            <p>@T["workers.delete_hint"]</p>
+            <p>
+                <input id="worker-delete-confirm" name="confirm" type="checkbox" value="true" />
+                <label for="worker-delete-confirm">@T["workers.delete_confirm"]</label>
+            </p>
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">@T["workers.id"]</th>
+                        <th scope="col">@T["workers.name"]</th>
+                        <th scope="col">@T["workers.status"]</th>
+                        <th scope="col">@T["workers.reasons"]</th>
+                        <th scope="col">@T["workers.applied_revision"]</th>
+                        <th scope="col">@T["workers.target_revision"]</th>
+                        <th scope="col">@T["workers.last_seen"]</th>
+                        <th scope="col">@T["workers.address"]</th>
+                        <th scope="col">@T["workers.certificate_not_after"]</th>
+                        <th scope="col">@T["workers.operations"]</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var worker in items)
+                    {
+                        <tr>
+                            <td><code>@worker.Id</code></td>
+                            <td>@worker.Name</td>
+                            <td>@RevisionResults.Label(T, StatusPrefix, worker.Status)</td>
+                            <td>@Reasons(worker.Reasons)</td>
+                            <td>@Number(worker.AppliedRevision)</td>
+                            <td>@ConsoleFormat.Number(worker.TargetRevision)</td>
+                            <td>@Time(worker.LastSeenAt)</td>
+                            <td>@worker.Address</td>
+                            <td>@ConsoleFormat.Time(worker.CertificateNotAfter)</td>
+                            <td><button type="submit" name="worker" value="@worker.Id">@T["common.delete"]</button></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </form>
+    <section>
+        <h2>@T["workers.token.title"]</h2>
+        <p>@T["workers.token.body"]</p>
+        @if (TokenMessage is not null)
+        {
+            <p class="message" role="alert">@TokenMessage</p>
+        }
+        @if (TokenFailure is not null)
+        {
+            <ProblemView Status="TokenFailure.Status" Problem="TokenFailure.Problem" />
+        }
+        @if (Created is { } created)
+        {
+            <section role="alert">
+                <h3>@T["workers.token.value"]</h3>
+                <p><code>@created.Token</code></p>
+                <p>@T["workers.token.once"]</p>
+                <dl>
+                    <dt>@T["workers.token.expires_at"]</dt>
+                    <dd>@ConsoleFormat.Time(created.ExpiresAt)</dd>
+                    @if (created.WorkerName is { } workerName)
+                    {
+                        <dt>@T["workers.name"]</dt>
+                        <dd>@workerName</dd>
+                    }
+                </dl>
+            </section>
+        }
+        <form method="post" @formname="@TokenForm" @onsubmit="CreateTokenAsync">
+            <AntiforgeryToken />
+            <p>
+                <label for="worker-token-ttl">@T["workers.token.ttl"]</label>
+                <input id="worker-token-ttl" name="ttl_seconds" type="number" min="60" max="900" value="@Ttl" />
+            </p>
+            <p>
+                <label for="worker-token-name">@T["workers.token.worker_name"]</label>
+                <input id="worker-token-name" name="worker_name" type="text" maxlength="64" value="@WorkerName" />
+            </p>
+            <p><button type="submit">@T["workers.token.create"]</button></p>
+        </form>
+    </section>
+}

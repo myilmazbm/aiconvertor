@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- /v1 yönetim API sözleşmesi (FR-20): istek/yanıt DTO'ları ve hata kodu kataloğu.
+       ControlPlane (sunucu), Console ve CLI (istemci) aynı sözleşmeyi kullanır. -->
+  <ItemGroup>
+    <ProjectReference Include="../AiConvertor.Core/AiConvertor.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Yayımlanan OpenAPI belgesi (OpenAPI-first, K-022): docs/ altındaki dosya tek kaynaktır; ManagementApiDocument sunar. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../../docs/api/yonetim-api-v1.json" LogicalName="AiConvertor.Api.Contracts.yonetim-api-v1.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AiConvertor.Api.Contracts.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,3087 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AiConvertor Yönetim API'si",
+    "version": "1.0.0",
+    "description": "Kontrol düzleminin `/v1` yönetim API'si (FR-20). Genel kurallar, ETag, hata gövdesi ve uyumluluk kuralları docs/yonetim-api.md'de, hata kodları docs/hata-kodlari.md'dedir. Sunucu istekleri katı okur (bilinmeyen alan reddedilir); istemciler yanıtlardaki bilinmeyen alanları ve dize alanlarının bilinmeyen değerlerini yok sayar. `x-aiconvertor-role` işlemi çağırabilecek en düşük roldür: `anonymous`, `viewer`, `operator` ya da `admin` (`admin` ⊇ `operator` ⊇ `viewer`). Bütün `/v1` yanıtları `X-Correlation-ID` ve `Cache-Control: no-store` başlıklarını taşır."
+  },
+  "servers": [{"url": "/"}],
+  "security": [{"bearerAuth": []}],
+  "tags": [
+    {"name": "meta", "description": "Sözleşme belgesi."},
+    {"name": "auth", "description": "Giriş ve parola."},
+    {"name": "tokens", "description": "API ve oturum token'ları."},
+    {"name": "environments", "description": "Ortam tanımları, ortamların dağıtılmış TLS sertifikaları ve izleme oturumu."},
+    {"name": "variables", "description": "Global ve ortama özel değişkenler."},
+    {"name": "settings", "description": "Sistem geneli hata şablonları ve global politikalar."},
+    {"name": "proxies", "description": "Proxy taslakları, içe aktarma ve ortam başına proxy key'ler."},
+    {"name": "deployments", "description": "Dağıtım, rollback, revizyon geçmişi, revizyon silme ve keep işareti."},
+    {"name": "workers", "description": "Worker kaydı (kayıt token'ı ve iptal), Worker durumu ve revizyon bazında dağıtım sonucu."},
+    {"name": "identity", "description": "Ortamların erişim token'ı imza anahtarları (liste ve döndürme)."},
+    {"name": "consumers", "description": "Kurulum genelindeki tüketiciler ve ortam başına kimlik bilgileri (API anahtarı, Basic parolası, istemci)."},
+    {"name": "logs", "description": "Ortamların trafik logu araması (log deposu)."},
+    {"name": "audit", "description": "Audit kaydının araması."},
+    {"name": "test-console", "description": "Test konsolu: ortamın erişim adresine kontrol düzleminden test isteği."}
+  ],
+  "paths": {
+    "/v1/openapi.json": {
+      "get": {
+        "tags": ["meta"],
+        "summary": "Bu OpenAPI belgesini döner",
+        "operationId": "getOpenApiDocument",
+        "x-aiconvertor-role": "anonymous",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Yayımlanan OpenAPI belgesi.",
+            "content": {"application/json": {"schema": {"type": "object"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "tags": ["auth"],
+        "summary": "Yerel yöneticiyle giriş yapar ve oturum token'ı alır",
+        "description": "Oturum token'ı 8 saat geçerlidir. Art arda 5 başarısız girişten sonra kullanıcı 300 saniye kilitlenir.",
+        "operationId": "login",
+        "x-aiconvertor-role": "anonymous",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LoginRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Giriş başarılı.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TokenResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {
+            "$ref": "#/components/responses/Unauthorized",
+            "description": "ERR-701: kullanıcı adı ya da parola yanlış."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests",
+            "description": "ERR-703: kullanıcı art arda başarısız girişlerden sonra geçici olarak kilitli ya da eşzamanlı parola doğrulama sınırı dolu. Yanıt `Retry-After` taşır."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "tags": ["auth"],
+        "summary": "Çağıranın oturumunu kapatır",
+        "description": "Yalnız oturum token'ıyla çağrılır; her rol (viewer ve üstü) kendi oturumunu kapatır. Çağıranın token'ı silinir ve aynı token'la sonraki istek 401 alır. Gövde yoktur. Audit: `auth.logout` (hedef `token/<id>`).",
+        "operationId": "logout",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Oturum kapandı; token silindi."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {
+            "$ref": "#/components/responses/Unauthorized",
+            "description": "ERR-701: kimlik bilgisi yok ya da geçerli değil; token bu sırada silindiyse de döner."
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "ERR-702: istek bir API token'ıyla yapıldı; çıkış yalnız oturum token'ıyladır."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/auth/password": {
+      "post": {
+        "tags": ["auth"],
+        "summary": "Yöneticinin parolasını değiştirir",
+        "description": "Yalnız oturum token'ıyla çağrılır. Başarıda geçerli oturum ve API token'ları kalır, kullanıcının diğer oturum token'ları silinir.",
+        "operationId": "changePassword",
+        "x-aiconvertor-role": "admin",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PasswordChangeRequest"}}}
+        },
+        "responses": {
+          "204": {"description": "Parola değişti; kullanıcının diğer oturumları kapatıldı."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "ERR-702: rol yetmiyor ya da istek bir API token'ıyla yapıldı; parola yalnız oturum token'ıyla değişir."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: mevcut parola yanlış (`$.current_password`) ya da yeni parola kurallara uymuyor (`$.new_password`)."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests",
+            "description": "ERR-703: eşzamanlı parola doğrulama sınırı dolu. Yanıt `Retry-After` taşır."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/tokens": {
+      "get": {
+        "tags": ["tokens"],
+        "summary": "Süresi dolmamış token'ları listeler",
+        "operationId": "listTokens",
+        "x-aiconvertor-role": "admin",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Token listesi.",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/ApiTokenResourceList"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "post": {
+        "tags": ["tokens"],
+        "summary": "API token'ı oluşturur",
+        "operationId": "createToken",
+        "x-aiconvertor-role": "admin",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiTokenCreateRequest"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Token oluştu; `token` yalnız bu yanıtta gösterilir.",
+            "headers": {"Location": {"$ref": "#/components/headers/Location"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiTokenCreated"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/UnprocessableContent"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/tokens/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/TokenId"}],
+      "delete": {
+        "tags": ["tokens"],
+        "summary": "Token'ı iptal eder",
+        "operationId": "deleteToken",
+        "x-aiconvertor-role": "admin",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Token silindi."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments": {
+      "get": {
+        "tags": ["environments"],
+        "summary": "Ortamları listeler",
+        "operationId": "listEnvironments",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Ortam listesi. `ControlPlane:AccessUrlTemplate` verilmişse her öğe `access_url` taşır.",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/EnvironmentSummaryList"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "post": {
+        "tags": ["environments"],
+        "summary": "Ortam oluşturur",
+        "operationId": "createEnvironment",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EnvironmentDefinition"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Ortam oluştu; gövde kanonik tanımdır.",
+            "headers": {
+              "ETag": {"$ref": "#/components/headers/ETag"},
+              "Location": {"$ref": "#/components/headers/Location"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/EnvironmentDefinition"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-604: bu adda bir ortam zaten var."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/UnprocessableContent"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["environments"],
+        "summary": "Ortam tanımını döner",
+        "operationId": "getEnvironment",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Kanonik ortam tanımı.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/EnvironmentDefinition"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "put": {
+        "tags": ["environments"],
+        "summary": "Ortam tanımını günceller",
+        "description": "`If-Match` zorunludur. Gövdedeki `name` yol parametresiyle aynı olmalıdır (422 `invalid_value` `$.name`).",
+        "operationId": "updateEnvironment",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatch"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EnvironmentDefinition"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Ortam güncellendi; gövde kanonik tanımdır.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/EnvironmentDefinition"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "412": {"$ref": "#/components/responses/PreconditionFailed"},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/UnprocessableContent"},
+          "428": {"$ref": "#/components/responses/PreconditionRequired"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "delete": {
+        "tags": ["environments"],
+        "summary": "Ortamı siler",
+        "description": "`If-Match` zorunludur.",
+        "operationId": "deleteEnvironment",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatch"}],
+        "responses": {
+          "204": {"description": "Ortam, ortam değişkenleri ve kayıt token'larıyla birlikte silindi; revizyon geçmişi korunur."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-609: ortamda dağıtılmış proxy ya da kayıtlı Worker var."
+          },
+          "412": {"$ref": "#/components/responses/PreconditionFailed"},
+          "428": {"$ref": "#/components/responses/PreconditionRequired"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/variables": {
+      "get": {
+        "tags": ["variables"],
+        "summary": "Global değişkenleri listeler",
+        "operationId": "listGlobalVariables",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Değişken listesi.",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/VariableResourceList"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/variables/{name}": {
+      "parameters": [{"$ref": "#/components/parameters/VariableName"}],
+      "get": {
+        "tags": ["variables"],
+        "summary": "Global değişkeni döner",
+        "operationId": "getGlobalVariable",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Değişken.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VariableResource"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "put": {
+        "tags": ["variables"],
+        "summary": "Global değişkeni oluşturur ya da günceller",
+        "description": "Upsert. Ad kuralına uymayan ad 422 `invalid_variable` (`route.name`) verir.",
+        "operationId": "putGlobalVariable",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatchUpsert"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VariableWrite"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Değişken güncellendi.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VariableResource"}}}
+          },
+          "201": {
+            "description": "Değişken oluştu.",
+            "headers": {
+              "ETag": {"$ref": "#/components/headers/ETag"},
+              "Location": {"$ref": "#/components/headers/Location"}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VariableResource"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed",
+            "description": "ERR-605: değişken yokken `If-Match` gönderildi ya da değer güncel ETag'le eşleşmiyor."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/UnprocessableContent"},
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired",
+            "description": "ERR-606: değişken var ama `If-Match` gönderilmedi."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "delete": {
+        "tags": ["variables"],
+        "summary": "Global değişkeni siler",
+        "description": "`If-Match` zorunludur.",
+        "operationId": "deleteGlobalVariable",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatch"}],
+        "responses": {
+          "204": {"description": "Değişken silindi."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "412": {"$ref": "#/components/responses/PreconditionFailed"},
+          "428": {"$ref": "#/components/responses/PreconditionRequired"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/variables": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["variables"],
+        "summary": "Ortama özel değişkenleri listeler",
+        "operationId": "listEnvironmentVariables",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Değişken listesi.",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/VariableResourceList"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/variables/{name}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/VariableName"}
+      ],
+      "get": {
+        "tags": ["variables"],
+        "summary": "Ortama özel değişkeni döner",
+        "operationId": "getEnvironmentVariable",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Değişken.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VariableResource"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "ERR-603: ortam ya da değişken yok."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "put": {
+        "tags": ["variables"],
+        "summary": "Ortama özel değişkeni oluşturur ya da günceller",
+        "description": "Upsert. Ad kuralına uymayan ad 422 `invalid_variable` (`route.name`) verir.",
+        "operationId": "putEnvironmentVariable",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatchUpsert"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VariableWrite"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Değişken güncellendi.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VariableResource"}}}
+          },
+          "201": {
+            "description": "Değişken oluştu.",
+            "headers": {
+              "ETag": {"$ref": "#/components/headers/ETag"},
+              "Location": {"$ref": "#/components/headers/Location"}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VariableResource"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed",
+            "description": "ERR-605: değişken yokken `If-Match` gönderildi ya da değer güncel ETag'le eşleşmiyor."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/UnprocessableContent"},
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired",
+            "description": "ERR-606: değişken var ama `If-Match` gönderilmedi."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "delete": {
+        "tags": ["variables"],
+        "summary": "Ortama özel değişkeni siler",
+        "description": "`If-Match` zorunludur.",
+        "operationId": "deleteEnvironmentVariable",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatch"}],
+        "responses": {
+          "204": {"description": "Değişken silindi."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "ERR-603: ortam ya da değişken yok."
+          },
+          "412": {"$ref": "#/components/responses/PreconditionFailed"},
+          "428": {"$ref": "#/components/responses/PreconditionRequired"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/error-messages": {
+      "get": {
+        "tags": ["settings"],
+        "summary": "Sistem geneli hata şablonlarını döner",
+        "operationId": "getErrorMessages",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Hata şablonu sözlüğü; ayar hiç yazılmadıysa `{}` ve ETag `\"0\"`.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorTemplates"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "put": {
+        "tags": ["settings"],
+        "summary": "Sistem geneli hata şablonlarını yazar",
+        "description": "`If-Match` zorunludur. Ayar hiç yazılmadıysa yalnız `\"0\"` eşleşir; başka her değer (`*` dahil) 412 alır.",
+        "operationId": "putErrorMessages",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatch"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorTemplates"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Şablonlar yazıldı; gövde kanonik sözlüktür.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorTemplates"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "412": {"$ref": "#/components/responses/PreconditionFailed"},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/UnprocessableContent"},
+          "428": {"$ref": "#/components/responses/PreconditionRequired"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/global-policies": {
+      "get": {
+        "tags": ["settings"],
+        "summary": "Global politika tanımlarını döner",
+        "operationId": "getGlobalPolicies",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Politika listesi; ayar hiç yazılmadıysa `[]` ve ETag `\"0\"`.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PolicyDefinitions"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "put": {
+        "tags": ["settings"],
+        "summary": "Global politika tanımlarını yazar",
+        "description": "`If-Match` zorunludur. Ayar hiç yazılmadıysa yalnız `\"0\"` eşleşir; başka her değer (`*` dahil) 412 alır. Politika türünün config doğrulaması dağıtımda yapılır.",
+        "operationId": "putGlobalPolicies",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatch"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PolicyDefinitions"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Tanımlar yazıldı; gövde kanonik listedir.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PolicyDefinitions"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "412": {"$ref": "#/components/responses/PreconditionFailed"},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/UnprocessableContent"},
+          "428": {"$ref": "#/components/responses/PreconditionRequired"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/proxies": {
+      "get": {
+        "tags": ["proxies"],
+        "summary": "Proxy taslaklarını listeler",
+        "operationId": "listProxies",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Proxy listesi.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProxySummaryList"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "post": {
+        "tags": ["proxies"],
+        "summary": "Proxy taslağı oluşturur",
+        "description": "Taslak ortamdan bağımsızdır; bir ortama dağıtımla bağlanır.",
+        "operationId": "createProxy",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiProxy"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Taslak oluştu; gövde kanonik tanımdır.",
+            "headers": {
+              "ETag": {"$ref": "#/components/headers/ETag"},
+              "Location": {"$ref": "#/components/headers/Location"}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiProxy"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-604: bu kimlikte bir proxy zaten var."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/UnprocessableContent"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/proxies/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/ProxyId"}],
+      "get": {
+        "tags": ["proxies"],
+        "summary": "Proxy taslağını döner",
+        "operationId": "getProxy",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Kanonik proxy tanımı.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiProxy"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "put": {
+        "tags": ["proxies"],
+        "summary": "Proxy taslağını günceller",
+        "description": "`If-Match` zorunludur. Gövdedeki `id` yol parametresiyle aynı olmalıdır (422 `invalid_value` `$.id`). Dağıtılmış proxy'ler yeniden dağıtılana kadar değişmez.",
+        "operationId": "updateProxy",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatch"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiProxy"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Taslak güncellendi; gövde kanonik tanımdır.",
+            "headers": {"ETag": {"$ref": "#/components/headers/ETag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiProxy"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "412": {"$ref": "#/components/responses/PreconditionFailed"},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/UnprocessableContent"},
+          "428": {"$ref": "#/components/responses/PreconditionRequired"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "delete": {
+        "tags": ["proxies"],
+        "summary": "Proxy taslağını siler",
+        "description": "`If-Match` zorunludur.",
+        "operationId": "deleteProxy",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "parameters": [{"$ref": "#/components/parameters/IfMatch"}],
+        "responses": {
+          "204": {"description": "Taslak silindi."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-609: proxy en az bir ortama dağıtılmış."
+          },
+          "412": {"$ref": "#/components/responses/PreconditionFailed"},
+          "428": {"$ref": "#/components/responses/PreconditionRequired"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/proxies/import": {
+      "post": {
+        "tags": ["proxies"],
+        "summary": "OpenAPI ya da Swagger belgesinden proxy taslağı oluşturur",
+        "description": "Gövde sınırı 8 MiB'tır. URL'den çekim kontrol düzleminin giden kurallarıyla (`ControlPlane:Outbound`) ve Outbound Guard'dan geçerek yapılır; dış başvurular yüklenmez. Belge en çok 850 000 düğüm (anahtarlar ve değerler) taşır; aşan belge ayrıştırılmadan 422 ERR-804 alır. Kontrol düzlemi süreç başına en çok 2 içe aktarmanın kaynağını aynı anda alır ve ayrıştırır; yuva yoksa kaynak çekilmez ve audit yazılmaz (503). Her endpoint yalnız kendi yoluyla eşleşir (`match: regex`). Ayrıntı: docs/yonetim-api.md \"İçe aktarma\".",
+        "operationId": "importProxy",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProxyImportRequest"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Taslak oluştu.",
+            "headers": {
+              "ETag": {"$ref": "#/components/headers/ETag"},
+              "Location": {"$ref": "#/components/headers/Location"}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProxyImportResult"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-604: bu kimlikte bir proxy zaten var."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602 (istek alanları ya da üretilen proxy geçersiz), ERR-804 (API tanımı geçersiz; `errors[].path` belgedeki konumun JSON Pointer'ıdır; düğüm sınırını aşan belge `$` ve `out_of_range` alır) ya da ERR-805 (URL Outbound Guard'ca engellendi)."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "502": {"$ref": "#/components/responses/BadGateway"},
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable",
+            "description": "ERR-813 (`Too many imports are in progress.`): süreç başına 2 içe aktarma yuvası dolu; kaynak çekilmez, audit yazılmaz ve yanıt `Retry-After: 1` taşır."
+          }
+        }
+      }
+    },
+    "/v1/environments/{environment}/deployment": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["deployments"],
+        "summary": "Ortamın etkin dağıtımını döner",
+        "operationId": "getDeployment",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Etkin dağıtım; revizyon yoksa `revision` 0 ve `proxies` boştur. `ControlPlane:AccessUrlTemplate` verilmişse ortamın `access_url`'i ve her proxy'nin `url`'i yazılır.",
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/EnvironmentDeployment"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/deployments": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "post": {
+        "tags": ["deployments"],
+        "summary": "Ortamda dağıtım işlemi yapar",
+        "description": "Her işlem ortamın tam snapshot'ından yeni bir revizyon üretir. `expected_revision`, `dry_run` false iken zorunludur (yoksa 422 `invalid_value` `$.expected_revision`); ilk dağıtımda 0'dır. `proxy_id` deploy ve undeploy'da zorunludur, diğer eylemlerde verilmez. `proxy_version` yalnız deploy'da, `target_revision` yalnız rollback'te geçerlidir. `dry_run: true` doğrular ama revizyon, belge ve audit yazmaz. Saklama: yazan her işlem aynı işlemde ortamın eski revizyonlarını budar; en yeni `ControlPlane:Revisions:RetainCount` revizyon, `keep` işaretli revizyonlar ve yeni revizyon silinmez. Bir işlem en çok 1 000 revizyon siler; kalanlar sonraki dağıtımlarda silinir. Silen işlem `revision.prune` audit satırını yazar.",
+        "operationId": "createDeployment",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeploymentRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "İşlem uygulandı ya da `dry_run`'da doğrulandı.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeploymentResult"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "ERR-603: ortam, deploy edilecek taslak ya da rollback hedefi yok; redeploy'da etkin revizyon yok."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-802 (`expected_revision` etkin revizyonla eşleşmiyor), ERR-803 (undeploy edilen proxy dağıtılmış değil) ya da ERR-807 (`proxy_version` taslağın güncel sürümüyle eşleşmiyor)."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602 (alan kuralları) ya da ERR-801 (snapshot ortamda geçerli değil; `errors[].proxy_id` hatalı proxy'yi, `errors[].policy_id` hatalı politika tanımını gösterir). `proxy-key` politikalı proxy'nin hedef ortamda anahtarı yoksa deploy, redeploy ve rollback ERR-801 `proxy_key_required` (`$.proxies[i]`) alır."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/revisions": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["deployments"],
+        "summary": "Ortamın revizyon geçmişini listeler",
+        "operationId": "listRevisions",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "parameters": [
+          {"$ref": "#/components/parameters/RevisionsBefore"},
+          {"$ref": "#/components/parameters/RevisionsLimit"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Revizyon listesi; en yeni önce.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevisionSummaryList"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: `limit` ya da `before` sayı değil (`invalid_value`) ya da aralık dışında (`out_of_range`); yol `query.limit` ya da `query.before`'dur."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/enrollment-tokens": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "post": {
+        "tags": ["workers"],
+        "summary": "Ortam için Worker kayıt token'ı üretir",
+        "description": "Token tek kullanımlıktır ve en çok 900 sn geçerlidir; Worker onu iç protokolün `enroll` ucunda kullanır. Token metni yalnız bu yanıtta bir kez gösterilir; kontrol düzlemi yalnız secret'ın SHA-256 özetini saklar. Aynı işlemde süresi dolmuş token'lar silinir. Yanıt `Location` taşımaz: token'ın adreslenebilir bir kaynağı yoktur.",
+        "operationId": "createEnrollmentToken",
+        "x-aiconvertor-role": "admin",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EnrollmentTokenRequest"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Token üretildi; `token` yalnız bu yanıtta gösterilir.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EnrollmentTokenResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: `ttl_seconds` 60–900 dışında (`out_of_range` `$.ttl_seconds`) ya da `worker_name` kimlik kuralına uymuyor (`invalid_value` `$.worker_name`)."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/workers/{id}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/WorkerId"}
+      ],
+      "delete": {
+        "tags": ["workers"],
+        "summary": "Worker'ı iptal eder",
+        "description": "Worker'ın kayıt defteri belgesi silinir; o Worker'ın sertifikasıyla yapılan sonraki her iç istek (açık bağlantıdakiler dahil) 403 `worker_unknown` alır. `If-Match` istenmez.",
+        "operationId": "deleteWorker",
+        "x-aiconvertor-role": "admin",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Worker iptal edildi."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam ya da Worker yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/workers": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["workers"],
+        "summary": "Ortamın Worker'larını ve durumlarını listeler",
+        "description": "Kayıt defterindeki Worker'lar, kontrol düzleminin bu süreçte aldığı son raporlar ve ortamın etkin revizyonu birleştirilir (MR-14). Durum kuralı ve nedenler docs/yonetim-api.md \"Worker durumu ve dağıtım sonucu\" bölümündedir. Raporlar bellektedir: kontrol düzlemi yeniden başlayınca Worker'lar ilk rapora dek `never_reported` görünür.",
+        "operationId": "listWorkers",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Worker listesi; kimliğe göre ordinal sıralı.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WorkerSummaryList"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/revisions/{revision}/workers": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/Revision"}
+      ],
+      "get": {
+        "tags": ["workers"],
+        "summary": "Revizyonun Worker bazında dağıtım sonucunu döner",
+        "description": "Her Worker için `applied`, `rejected` ya da `pending` sonucu ve revizyonun toplu sonucu (FR-12.5). Revizyon bütün Worker'larda uygulanmadıkça başarılı sayılmaz; Worker yoksa toplu sonuç `pending`'dir.",
+        "operationId": "listRevisionWorkers",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Revizyonun Worker sonuçları ve toplu sonucu.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevisionWorkerResults"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "ERR-603: ortam yok, revizyon bu enkarnasyonun ilk revizyonu ile etkin revizyonu arasında değil (tam sayı olmayan değer dahil) ya da revizyon kaydı yok (silinmiş ya da budanmış)."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/revisions/{revision}/snapshot": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/Revision"}
+      ],
+      "get": {
+        "tags": ["deployments"],
+        "summary": "Revizyonun snapshot'ını dışa aktarır",
+        "description": "Yalnız `admin` (oturum ya da API token'ı). Gövde, revizyonun saklanan (çözülmemiş) snapshot'ının kanonik JSON'udur; `${…}` başvuruları olduğu gibi kalır. `variables` değerleri fail-closed maskelenir: değer yalnız değişken bugün ortamın etkin kapsamında (ortama özel kapsam globali ezer) tanımlı ve secret değilse ve bugünkü değeri revizyondakiyle aynıysa açık yazılır; aksi halde `***`'dır. Böylece yanıt, değişken uçlarının bugün gösterdiğinden fazla değer göstermez. Maskeli snapshot yeniden içe aktarılamaz. Secret değerlerin gerekçeli gösterimi 1.0'dadır. ETag yoktur; okuma olduğu için audit yazılmaz.",
+        "operationId": "getRevisionSnapshot",
+        "x-aiconvertor-role": "admin",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Revizyonun maskeli snapshot'ı.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigSnapshot"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden", "description": "ERR-702: çağıran `admin` değil."},
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "ERR-603: ortam yok, revizyon bu enkarnasyonun ilk revizyonu ile etkin revizyonu arasında değil (tam sayı olmayan değer dahil) ya da revizyon kaydı yok."
+          },
+          "500": {"$ref": "#/components/responses/InternalError", "description": "ERR-600: revizyon içeriği çözülemedi ya da okunamadı."}
+        }
+      }
+    },
+    "/v1/environments/{environment}/signing-keys": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["identity"],
+        "summary": "Ortamın imza anahtarlarını listeler",
+        "description": "Ortamda en çok iki ES256 anahtarı vardır: yeni token'ları imzalayan etkin anahtar ve bir önceki döndürmeden kalan, yalnız doğrulamada kullanılan pasif anahtar. Yanıt özel ya da genel anahtar içermez. Etkin anahtar ortamdaki ilk `client` kimlik bilgisiyle kendiliğinden üretilir.",
+        "operationId": "listSigningKeys",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "İmza anahtarı listesi; `created_at` azalan, eşitlikte `kid` ordinal sıralı.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SigningKeyResourceList"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "post": {
+        "tags": ["identity"],
+        "summary": "Ortamın imza anahtarını döndürür",
+        "description": "Yalnız `admin`. İstek gövdesi beklenmez ve okunmaz. Yeni etkin anahtar üretilir; önceki etkin anahtar özel anahtarı silinerek pasif olur ve onunla imzalı token'lar doğrulanmaya devam eder; daha eski anahtarlar silinir. Ortamın kimlik nesli 1 artar ve Worker'lar yeni kimlik kümesini çeker. İki döndürme arasında en uzun token ömrü (en çok 24 sa) beklenmezse eski anahtarla imzalı token'lar geçersiz olur. Anahtar sızıntısında ya da bir Worker'ın ele geçirilme şüphesinde anahtar iki kez döndürülür (docs/yonetim-api.md \"İmza anahtarları\"). Yanıt `Location` taşımaz: anahtarın adreslenebilir bir kaynağı yoktur.",
+        "operationId": "rotateSigningKey",
+        "x-aiconvertor-role": "admin",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "201": {
+            "description": "Döndürüldü; gövde yeni etkin anahtardır.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SigningKeyResource"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden", "description": "ERR-702: çağıran `admin` değil."},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/consumers": {
+      "get": {
+        "tags": ["consumers"],
+        "summary": "Tüketicileri listeler",
+        "description": "Kurulumdaki bütün tüketiciler (en çok 5000) tek yanıtta döner; kimlik bilgileri listede yoktur.",
+        "operationId": "listConsumers",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Tüketici listesi; kimliğe göre ordinal sıralı.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConsumerSummaryList"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "post": {
+        "tags": ["consumers"],
+        "summary": "Tüketici oluşturur",
+        "description": "Tüketici ortamlar üstüdür; kimlik bilgileri ortam başına ayrıca oluşturulur. Tüketici kimliği sonradan değişmez ve güncelleme işlemi yoktur (FR-10.4). Kurulumda en çok 5000 tüketici olabilir. Tüketici oluşturma hiçbir ortamın kimlik neslini değiştirmez.",
+        "operationId": "createConsumer",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConsumerCreateRequest"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Tüketici oluştu; `credentials` boştur.",
+            "headers": {"Location": {"$ref": "#/components/headers/Location"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConsumerResource"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-604: bu kimlikte bir tüketici zaten var."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: `id` kimlik kuralına uymuyor (`invalid_value` `$.id`) ya da kurulum 5000 tüketici sınırında (`out_of_range` `$`)."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/consumers/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/ConsumerId"}],
+      "get": {
+        "tags": ["consumers"],
+        "summary": "Tüketiciyi ve bütün ortamlardaki kimlik bilgilerini döner",
+        "description": "Kimlik bilgileri önce ortama, sonra kimliğe göre ordinal sıralıdır; secret ve secret özeti yanıtta yoktur.",
+        "operationId": "getConsumer",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Tüketici ve kimlik bilgileri.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConsumerResource"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: tüketici yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "delete": {
+        "tags": ["consumers"],
+        "summary": "Tüketiciyi bütün kimlik bilgileriyle siler",
+        "description": "Tüketicinin bütün ortamlardaki kimlik bilgileri aynı işlemde silinir; kimlik bilgisi olan her ortamın kimlik nesli 1 artar ve Worker'lar yeni kimlik kümesini çeker. `If-Match` istenmez.",
+        "operationId": "deleteConsumer",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Tüketici ve kimlik bilgileri silindi."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: tüketici yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/consumers/{id}/credentials": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/ConsumerId"}
+      ],
+      "post": {
+        "tags": ["consumers"],
+        "summary": "Tüketiciye ortamda kimlik bilgisi oluşturur",
+        "description": "Secret kontrol düzleminde üretilir ve yalnız bu yanıtta bir kez gösterilir; kontrol düzlemi yalnız özetini saklar ve onu geri veremez (reveal yoktur). Tüketici, ortam ve tür başına en çok 5 kimlik bilgisi olabilir. Ortamdaki ilk `client` kimlik bilgisi ortamın etkin imza anahtarını aynı işlemde üretir. Ortamın kimlik nesli 1 artar. Yanıt `Location` taşımaz: kimlik bilgisini döndüren bir işlem yoktur.",
+        "operationId": "createCredential",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CredentialCreateRequest"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Kimlik bilgisi oluştu; `secret` yalnız bu yanıtta gösterilir.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CredentialCreatedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam ya da tüketici yok."},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: alan hatası (`$.type`, `$.token_ttl_seconds`) ya da tüketicinin ortamda bu türden 5 kimlik bilgisi var (`out_of_range` `$`)."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/consumers/{id}/credentials/{credentialId}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/ConsumerId"},
+        {"$ref": "#/components/parameters/CredentialId"}
+      ],
+      "delete": {
+        "tags": ["consumers"],
+        "summary": "Kimlik bilgisini siler",
+        "description": "Ortamın kimlik nesli 1 artar ve Worker'lar yeni kimlik kümesini çeker. `If-Match` istenmez. Bu yolda yalnız `DELETE` vardır; kimlik bilgisi okunamaz ve güncellenemez.",
+        "operationId": "deleteCredential",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Kimlik bilgisi silindi."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "ERR-603: kimlik bilgisi bu ortamda bu tüketicinin değil (ortam ya da tüketici yoksa da)."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/proxies/{id}/proxy-key": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/ProxyId"}
+      ],
+      "get": {
+        "tags": ["proxies"],
+        "summary": "Proxy'nin ortamdaki anahtarını döner",
+        "description": "Anahtar (proxy, ortam) başınadır (FR-1.4, K-034). Yanıt secret'ı ve secret özetini içermez. Yanıttaki anahtar ortamın etkin revizyonundaki anahtar olmayabilir: yeni anahtar revizyona yalnız deploy, redeploy ve rollback ile girer.",
+        "operationId": "getProxyKey",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Anahtarın `client_id`'si ve zamanları.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProxyKeyResource"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam, proxy ya da anahtar yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "post": {
+        "tags": ["proxies"],
+        "summary": "Proxy'nin ortamdaki anahtarını üretir",
+        "description": "İstek gövdesi beklenmez ve okunmaz. `client_id` ve secret kontrol düzleminde üretilir; secret yalnız bu yanıtta bir kez gösterilir ve kontrol düzlemi yalnız özetini saklar. Anahtar revizyona proxy'nin bu ortamdaki sonraki deploy'u, ortamın redeploy'u ya da rollback'iyle girer. Yanıt `Location` taşımaz: oluşturulan kaynak isteğin hedef URI'sidir.",
+        "operationId": "createProxyKey",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "201": {
+            "description": "Anahtar üretildi; `client_secret` yalnız bu yanıtta gösterilir.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProxyKeyCreated"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam ya da proxy taslağı yok."},
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-604: proxy'nin bu ortamda anahtarı zaten var; yeni anahtar yenilemeyle alınır."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/proxies/{id}/proxy-key/rotate": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/ProxyId"}
+      ],
+      "post": {
+        "tags": ["proxies"],
+        "summary": "Proxy'nin ortamdaki anahtarını yeniler",
+        "description": "Kritik eylemdir ve açık onay ister: gövde `{\"confirm\":true}` olmalıdır. Yeni `client_id` ve secret üretilir; eski özet belgeden kalkar, `created_at` korunur ve `rotated_at` yazılır. Secret yalnız bu yanıtta bir kez gösterilir. Yeni anahtar yalnız yeniden dağıtımla (proxy'nin deploy'u, ortamın redeploy'u ya da rollback) geçerli olur; o ana dek etkin revizyondaki eski anahtar geçerli kalır.",
+        "operationId": "rotateProxyKey",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProxyKeyRotateRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Anahtar yenilendi; `client_secret` yalnız bu yanıtta gösterilir.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProxyKeyCreated"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam, proxy ya da anahtar yok."},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: `confirm` yok, null ya da `false` (`confirmation_required` `$.confirm`); anahtar değişmez."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/certificates": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["environments"],
+        "summary": "Ortamın dağıtılmış TLS sertifikalarını listeler",
+        "description": "Kaynak ortamın etkin revizyonunun snapshot'ıdır (`environment.tls`): önce keystore'lar, sonra truststore'lar, her grup ordinal ad sırasıyla. Öğenin `not_after`'ı sertifikalarının en erken bitişidir (keystore'da yaprak ve ara sertifikalar); `remaining_days` ve `stage` buna göre, kontrol düzleminin saatiyle hesaplanır. Etkin revizyon yoksa `revision` yazılmaz ve `items` boştur. Yanıt PEM ve özel anahtar içermez; `${…}` başvuruları çözülmez. Okuma olduğu için audit yazılmaz. Kontrol düzlemi aynı aşamalar için merkezi uyarı logu ve `aiconvertor.controlplane.environment_certificate.days_remaining` göstergesi üretir (docs/yonetim-api.md \"Ortam sertifikaları\").",
+        "operationId": "listEnvironmentCertificates",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Ortamın sertifika listesi.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EnvironmentCertificateList"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "500": {"$ref": "#/components/responses/InternalError", "description": "ERR-600: etkin revizyonun içeriği çözülemedi ya da okunamadı."}
+        }
+      }
+    },
+    "/v1/environments/{environment}/tracing": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["environments"],
+        "summary": "Ortamın izleme oturumunu döner",
+        "description": "Ortam başına tek izleme oturumu vardır (FR-11.5 çekirdeği, K-036 (e)). `active`, kontrol düzleminin saatiyle `until` > şimdi ise true'dur; oturum 5 dk sonra kendiliğinden kapanır. Süresi dolan oturumun alanları yazılır; durdurulan oturumda yalnız `environment` ve `active` vardır. Okuma olduğu için audit yazılmaz; ETag yoktur (docs/yonetim-api.md \"İzleme\").",
+        "operationId": "getTracing",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Ortamın izleme oturumu.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TracingStatus"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "put": {
+        "tags": ["environments"],
+        "summary": "Ortamda izlemeyi başlatır",
+        "description": "Yeni oturum başlatır: `until` = `started_at` + 300 sn. Etkin oturum varsa yenisi onun yerini alır. `proxy_id` verilirse yalnız o proxy'nin istekleri izlenir; yoksa bütün proxy'ler. Komut Worker'ların açtığı olay akışında ve uzun yoklamada `tracing` satırıyla iletilir (docs/senkron-protokolu.md \"İzleme komutu\"). Audit: `tracing.start`. ETag yoktur.",
+        "operationId": "startTracing",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TracingRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Oturum başladı (`active` true).",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TracingStatus"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: `proxy_id` biçimsiz (`invalid_value`) ya da taslağı yok (`unknown_proxy`); yol `$.proxy_id`."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "delete": {
+        "tags": ["environments"],
+        "summary": "Ortamda izlemeyi durdurur",
+        "description": "Etkin oturumu kapatır; Worker'lara `tracing_seconds` 0 olan `tracing` satırı gider. Etkin oturum yoksa da 204 döner; değişiklik ve audit yoktur. Audit: `tracing.stop`.",
+        "operationId": "stopTracing",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Etkin oturum kapandı ya da etkin oturum yoktu."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/logs": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["logs"],
+        "summary": "Ortamın trafik loglarını arar",
+        "description": "Log deposunda ortamın kayıtlarını süzgeçle ve tam metinle arar (FR-11.2 çekirdeği, K-036 (d)). Kayıtlar `(at, id)` azalan (en yeni kayıt önce; eşit `at`'te büyük `id` önce) döner; `q` verilince `id` azalan (en yeni alım önce) döner. Sonraki sayfa için son öğenin `id`'si `before` olarak verilir: sunucu o kaydın `at`'ini okur ve `(at, id)` sırasında ondan sonra gelen kayıtları döndürür; kayıt bu ortamda yoksa (başka ortamın `id`'si dahil) sonuç boştur. Sayfalar ayrıktır. Zaman süzgeci kaydın `at`'ine uygulanır: `from` dahil, `to` hariç; `to` verilmezse şimdi, `from` verilmezse `to` − 1 sa'tir. `from` ≥ `to` denetimi varsayılanlar uygulandıktan sonra yapılır. Metin süzgeçleri ordinal tam eşitliktir ve VE ile birleşir. Ortam denetimi parametrelerden önce yapılır. Log araması viewer ister; MVP'de kapsam sınırı yoktur. Silinip aynı adla yeniden kurulan ortamın araması eski kayıtları saklama süresince döndürür. Okuma audit yazmaz (docs/yonetim-api.md \"Log araması\").",
+        "operationId": "searchLogs",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "parameters": [
+          {"$ref": "#/components/parameters/SearchFrom"},
+          {"$ref": "#/components/parameters/SearchTo"},
+          {"name": "proxy_id", "in": "query", "required": false, "description": "Proxy kimliği.", "schema": {"type": "string"}},
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "İstemciye yazılan durum kodu (100–599).",
+            "schema": {"type": "integer", "format": "int32", "minimum": 100, "maximum": 599}
+          },
+          {"name": "method", "in": "query", "required": false, "description": "HTTP metodu (büyük/küçük harf duyarlı).", "schema": {"type": "string"}},
+          {"name": "consumer_id", "in": "query", "required": false, "description": "Tüketici kimliği.", "schema": {"type": "string"}},
+          {"name": "correlation_id", "in": "query", "required": false, "description": "Korelasyon kimliği.", "schema": {"type": "string"}},
+          {
+            "name": "trace_id",
+            "in": "query",
+            "required": false,
+            "description": "W3C trace id: 32 küçük harf hex.",
+            "schema": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+          },
+          {"name": "client_ip", "in": "query", "required": false, "description": "İstemci adresi (kanonik IP metni).", "schema": {"type": "string"}},
+          {"name": "error_code", "in": "query", "required": false, "description": "Ürün hata kodu (ör. `ERR-501`).", "schema": {"type": "string"}},
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Tam metin (1–256 karakter): `path`, `error_code`, `proxy_id` ve `consumer_id`'de belirteç tümceciği olarak aranır. Büyük/küçük harf katlanır; aksan kaldırma ve kök bulma yoktur; FTS işleçleri harfiyen aranır. Harf ya da rakam içermeyen metin boş liste verir (docs/gozlemlenebilirlik.md \"`Text` anlamı\").",
+            "schema": {"type": "string", "minLength": 1, "maxLength": 256}
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "Önceki sayfanın son `id`'si (≥ 1). Sunucu o kaydın `at`'ini okur ve `(at, id)` sırasında ondan sonra gelen kayıtları döndürür; kayıt bu ortamda yoksa (başka ortamın `id`'si dahil) sonuç boştur. `q` verilince yalnız `id`'si bundan küçük kayıtlar döner.",
+            "schema": {"type": "integer", "format": "int64", "minimum": 1}
+          },
+          {"$ref": "#/components/parameters/SearchLimit"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Kayıtlar; `(at, id)` azalan, `q` ile `id` azalan.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TrafficLogList"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: parametre tekrarlandı, sayı ya da RFC 3339 zaman değil, `trace_id` 32 küçük harf hex değil ya da varsayılanlardan sonra `from` ≥ `to` (`invalid_value`; yol `from` verildiyse `query.from`, değilse `query.to`); `status`, `before` ya da `limit` aralık dışında ya da `q` 1–256 karakter değil (`out_of_range`). Yol `query.<ad>`'dır."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable",
+            "description": "ERR-611 (`The log store is unavailable or busy.`): log deposu açılamadı, dolu ya da meşgul (arama tavanı); meşgulde yanıt `Retry-After: 1` taşır ve istek kısa süre sonra yinelenir. ERR-612 (`The search did not complete within its time budget.`): arama 10 sn'lik süre bütçesinde bitmedi; yanıt `Retry-After` taşımaz, istemci zaman aralığını ya da sorguyu daraltır."
+          }
+        }
+      }
+    },
+    "/v1/audit": {
+      "get": {
+        "tags": ["audit"],
+        "summary": "Audit kaydında arar",
+        "description": "Audit satırlarını süzgeçle arar (FR-11.6). Satırlar `seq` azalan (en yeni önce) döner; sonraki sayfa için son öğenin `seq`'i `before` olarak verilir. Metin süzgeçleri ordinal tam eşitliktir ve VE ile birleşir; `from` dahil, `to` hariçtir ve zamanlar mikro saniyeye kesilerek karşılaştırılır. Zaman süzgeci verilmezse uygulanmaz. Okuma audit yazmaz (docs/yonetim-api.md \"Audit araması\").",
+        "operationId": "searchAudit",
+        "x-aiconvertor-role": "admin",
+        "security": [{"bearerAuth": []}],
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "Yalnız sıra numarası bundan küçük satırlar (≥ 1): önceki sayfanın son `seq`'i.",
+            "schema": {"type": "integer", "format": "int64", "minimum": 1}
+          },
+          {"$ref": "#/components/parameters/SearchLimit"},
+          {
+            "name": "actor",
+            "in": "query",
+            "required": false,
+            "description": "Eylemi yapan (ör. `user:admin`, `token:<id>`, `system`); 1–256 karakter.",
+            "schema": {"type": "string", "minLength": 1, "maxLength": 256}
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "required": false,
+            "description": "Eylem (ör. `tracing.start`); 1–256 karakter.",
+            "schema": {"type": "string", "minLength": 1, "maxLength": 256}
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "description": "Hedef (ör. `tracing/prod`); 1–256 karakter.",
+            "schema": {"type": "string", "minLength": 1, "maxLength": 256}
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Alt zaman sınırı (dahil): RFC 3339 (`T` ve `Z` büyük harf, kesir en çok 7 basamak, sapma zorunlu); verilmezse süzgeç yoktur. `from` ≥ `to` ise 422 `invalid_value` (`query.from`).",
+            "schema": {"type": "string", "format": "date-time"}
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Üst zaman sınırı (hariç): RFC 3339; verilmezse süzgeç yoktur.",
+            "schema": {"type": "string", "format": "date-time"}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit satırları; en yeni önce.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AuditList"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: parametre tekrarlandı, sayı ya da RFC 3339 zaman değil ya da `from` ≥ `to` (`invalid_value`); `before` ya da `limit` aralık dışında ya da `actor`, `action`, `target` 1–256 karakter değil (`out_of_range`). Yol `query.<ad>`'dır."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable",
+            "description": "ERR-612 (`The search did not complete within its time budget.`): audit araması 10 sn'lik süre bütçesinde bitmedi; yanıt `Retry-After` taşımaz, istemci zaman aralığını ya da süzgeçleri daraltır."
+          }
+        }
+      }
+    },
+    "/v1/environments/{environment}/revisions/{revision}": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/Revision"}
+      ],
+      "delete": {
+        "tags": ["deployments"],
+        "summary": "Revizyonu siler",
+        "description": "Revizyon kaydı bütünüyle silinir (FR-12.3); sonra listede görünmez, Worker sonucu, snapshot dışa aktarımı ve rollback hedefi olarak 404 alır. Etkin revizyon ve `keep` işaretli revizyon silinmez. `If-Match` istenmez. Audit: `revision.delete`.",
+        "operationId": "deleteRevision",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "204": {"description": "Revizyon silindi."},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "ERR-603: ortam yok, revizyon bu enkarnasyonun ilk revizyonu ile etkin revizyonu arasında değil (tam sayı olmayan değer dahil) ya da revizyon kaydı yok."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-609: revizyon ortamın etkin revizyonu (`revision_active`) ya da `keep` işaretli (`revision_kept`); yol `route.revision`'dır."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/revisions/{revision}/keep": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/Revision"}
+      ],
+      "put": {
+        "tags": ["deployments"],
+        "summary": "Revizyonun keep işaretini yazar",
+        "description": "\"Asla silme\" işareti (FR-12.4): işaretli revizyon silinmez ve budanmaz. Değer aynı olsa da işlem başarılıdır ve audit yazar. Ortam ve revizyon gövdeden önce denetlenir. Audit: `revision.keep`.",
+        "operationId": "setRevisionKeep",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevisionKeepRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Revizyonun güncel özeti.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevisionSummary"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "ERR-603: ortam yok, revizyon bu enkarnasyonun ilk revizyonu ile etkin revizyonu arasında değil (tam sayı olmayan değer dahil) ya da revizyon kaydı yok."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/environments/{environment}/test-requests": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "post": {
+        "tags": ["test-console"],
+        "summary": "Ortamın erişim adresine test isteği gönderir",
+        "description": "İsteği kontrol düzlemi gönderir: hedef ortamın erişim adresi (`ControlPlane:AccessUrlTemplate`) + `path`'tir; bağlantı Outbound Guard'dan ve `ControlPlane:Outbound` kurallarından geçer (FR-11.4 çekirdeği, K-037 (h)). Loopback daima engellidir; tek makinede şablon makinenin loopback dışı adresini kullanır. Sıra: ortam (404), gövde (415, 413, 400), alan kuralları (422), erişim adresi (409), önek koruması (422), yuva (503), gönderim. Kontrol düzlemi süreç başına en çok 8 test isteğini aynı anda gönderir; yuva yoksa istek gönderilmez ve audit yazılmaz. `ControlPlane:AccessUrlTemplate` kontrol düzleminin kendi dinleyicisini gösteremez (başlatmada denetlenir). HTTP/1.1 ile gönderilir; yönlendirme izlenmez; kontrol düzlemi yeni bir `traceparent` üretir. Bağlantı süresi 10 sn, toplam süre 30 sn'dir. Backend'in her durum kodu 200 `TestResponse` içinde döner. Audit: `test.request` (details yöntem, sorgusuz yol ve durum ya da hata kodu; başlık değerleri, gövde ve sorgu yazılmaz). Ayrıntı: docs/yonetim-api.md \"Test isteği\".",
+        "operationId": "createTestRequest",
+        "x-aiconvertor-role": "operator",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TestRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Backend'in yanıtı; her durum kodu (3xx ve 5xx dahil) burada döner.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TestResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "ERR-808: ortamın erişim adresi yok (`ControlPlane:AccessUrlTemplate` verilmemiş ya da ad yerine konunca geçerli adres çıkmıyor)."
+          },
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {
+            "$ref": "#/components/responses/UnprocessableContent",
+            "description": "ERR-602: alan kuralları ya da önek koruması (`invalid_value`, `out_of_range`, `forbidden_header`; hatalar birlikte döner; yolun sorgudan önceki kısmında `%2F` ya da `%5C` `invalid_value` `$.path`'tir) ya da ERR-809: hedef Outbound Guard'ca engellendi, bağlantı açılmadı."
+          },
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "502": {
+            "$ref": "#/components/responses/BadGateway",
+            "description": "ERR-810: istek ortama gönderilemedi (bağlantı, DNS ya da G/Ç hatası; bağlantı süresinin dolması dahil)."
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable",
+            "description": "ERR-812 (`Too many test requests are in progress.`): süreç başına 8 test isteği yuvası dolu; istek gönderilmez, audit yazılmaz ve yanıt `Retry-After: 1` taşır."
+          },
+          "504": {"$ref": "#/components/responses/GatewayTimeout"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Opak token (`aic_<id>_<secret>`). Oturum token'ı `POST /v1/auth/login`, API token'ı `POST /v1/tokens` ile alınır."
+      }
+    },
+    "parameters": {
+      "Environment": {
+        "name": "environment",
+        "in": "path",
+        "required": true,
+        "description": "Ortam adı.",
+        "schema": {"type": "string"}
+      },
+      "VariableName": {
+        "name": "name",
+        "in": "path",
+        "required": true,
+        "description": "Değişken adı.",
+        "schema": {"type": "string"}
+      },
+      "ProxyId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Proxy kimliği.",
+        "schema": {"type": "string"}
+      },
+      "TokenId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Token kimliği.",
+        "schema": {"type": "string"}
+      },
+      "WorkerId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Worker kimliği (32 küçük harf hex).",
+        "schema": {"type": "string"}
+      },
+      "ConsumerId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Tüketici kimliği.",
+        "schema": {"type": "string"}
+      },
+      "CredentialId": {
+        "name": "credentialId",
+        "in": "path",
+        "required": true,
+        "description": "Kimlik bilgisi kimliği (32 küçük harf hex).",
+        "schema": {"type": "string"}
+      },
+      "Revision": {
+        "name": "revision",
+        "in": "path",
+        "required": true,
+        "description": "Revizyon numarası.",
+        "schema": {"type": "integer", "format": "int64", "minimum": 1}
+      },
+      "IfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": true,
+        "description": "Kaynağın son okunan ETag'i, olduğu gibi. Yoksa ya da `*` ise 428 ERR-606; güncel ETag değilse (zayıf ETag ve liste dahil) 412 ERR-605.",
+        "schema": {"type": "string"}
+      },
+      "IfMatchUpsert": {
+        "name": "If-Match",
+        "in": "header",
+        "required": false,
+        "description": "Değişken yokken gönderilmez (gönderilirse 412 ERR-605); değişken varken zorunludur (yoksa 428 ERR-606, eşleşmezse 412 ERR-605).",
+        "schema": {"type": "string"}
+      },
+      "RevisionsBefore": {
+        "name": "before",
+        "in": "query",
+        "required": false,
+        "description": "Yalnız bu revizyondan küçük revizyonlar (≥ 1).",
+        "schema": {"type": "integer", "format": "int64", "minimum": 1}
+      },
+      "RevisionsLimit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "En çok kaç kayıt (1–100).",
+        "schema": {"type": "integer", "format": "int32", "minimum": 1, "maximum": 100, "default": 20}
+      },
+      "SearchFrom": {
+        "name": "from",
+        "in": "query",
+        "required": false,
+        "description": "Alt zaman sınırı (dahil): RFC 3339 (`T` ve `Z` büyük harf, kesir en çok 7 basamak, sapma zorunlu). Verilmezse `to` − 1 sa. Varsayılanlar uygulandıktan sonra `from` ≥ `to` ise 422 `invalid_value`: yol `from` verildiyse `query.from`, değilse `query.to` (ör. yalnız `from` verilip şimdiden sonraysa `query.from`).",
+        "schema": {"type": "string", "format": "date-time"}
+      },
+      "SearchTo": {
+        "name": "to",
+        "in": "query",
+        "required": false,
+        "description": "Üst zaman sınırı (hariç): RFC 3339. Verilmezse kontrol düzleminin şimdisi.",
+        "schema": {"type": "string", "format": "date-time"}
+      },
+      "SearchLimit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "En çok kaç kayıt (1–1 000).",
+        "schema": {"type": "integer", "format": "int32", "minimum": 1, "maximum": 1000, "default": 100}
+      }
+    },
+    "headers": {
+      "ETag": {
+        "description": "Kaynağın güncel sürümünün güçlü ETag'i (tırnaklı, opak). İstemci onu üretmez; `If-Match`'te olduğu gibi geri gönderir.",
+        "schema": {"type": "string"}
+      },
+      "Location": {
+        "description": "Oluşturulan kaynağın yolu.",
+        "schema": {"type": "string", "format": "uri-reference"}
+      },
+      "RetryAfter": {
+        "description": "Yeniden denemeden önce beklenecek süre (saniye).",
+        "schema": {"type": "integer", "minimum": 0}
+      },
+      "WwwAuthenticate": {"description": "`Bearer`.", "schema": {"type": "string"}}
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "ERR-601: istek okunamadı. Gövdeli işlemde gövde geçerli JSON değil ya da şemaya uymuyor (bilinmeyen alan, eksik zorunlu alan, yinelenen anahtar, yanlış tip, izinsiz null); `errors[0].path` hatanın yeridir. Her işlemde `Host` başlığı reddedildiğinde ya da HTTP isteği bozuk olduğunda da döner (docs/yonetim-api.md \"Hat ve yerleşik uçlar\").",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "Unauthorized": {
+        "description": "ERR-701: kimlik bilgisi yok ya da geçerli değil. Yanıt `WWW-Authenticate: Bearer` taşır.",
+        "headers": {"WWW-Authenticate": {"$ref": "#/components/headers/WwwAuthenticate"}},
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "Forbidden": {
+        "description": "ERR-702: çağıranın rolü işleme yetmiyor.",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "NotFound": {
+        "description": "ERR-603: kaynak bulunamadı.",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "Conflict": {
+        "description": "Çakışma: ERR-604 (kaynak zaten var), ERR-609 (kaynak kullanımda), dağıtımda ERR-802, ERR-803, ERR-807 ya da test isteğinde ERR-808 (erişim adresi yok). Kodu işlemin yanıt açıklaması belirtir.",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "PreconditionFailed": {
+        "description": "ERR-605: `If-Match` kaynağın güncel ETag'iyle eşleşmiyor; kaynak okunduktan sonra değişti.",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "PayloadTooLarge": {
+        "description": "ERR-608: gövde ucun boyut sınırını aşıyor.",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "UnsupportedMediaType": {
+        "description": "ERR-607: `Content-Type` `application/json` değil (izinli tek parametre `charset=utf-8`).",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "UnprocessableContent": {
+        "description": "ERR-602: kaynak geçerli değil; `errors[]` her hatanın yolunu ve kodunu listeler.",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "PreconditionRequired": {
+        "description": "ERR-606: `If-Match` başlığı yok ya da değeri `*`.",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "TooManyRequests": {
+        "description": "ERR-703: çok sayıda deneme. Yanıt `Retry-After` taşır.",
+        "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "InternalError": {
+        "description": "ERR-600: beklenmeyen iç hata; `correlation_id` ile kontrol düzlemi loglarında aranır.",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "BadGateway": {
+        "description": "Kontrol düzleminin giden isteği başarısız oldu: ERR-806 (API tanımı URL'den alınamadı) ya da ERR-810 (test isteği ortama gönderilemedi). Kodu işlemin yanıt açıklaması belirtir.",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "GatewayTimeout": {
+        "description": "ERR-811: test isteği 30 sn'lik toplam sürede bitmedi (bağlantı, gönderim, yanıt başlıkları ve gövde önekinin okunması dahil).",
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      },
+      "ServiceUnavailable": {
+        "description": "İşlem şu anda yapılamadı; kontrol düzleminin öteki işlemleri sürer (MR-8). Log ve audit aramasında ERR-611: log deposu açılamadı, dolu ya da meşgul (arama tavanı); meşgulde yanıt `Retry-After` taşır ve istek daha sonra yinelenir. ERR-612: arama süre bütçesinde bitmedi; `Retry-After` yoktur, istemci zaman aralığını ya da sorguyu daraltır. Test isteğinde ERR-812: aynı anda gönderilen test isteği yuvaları dolu; yanıt `Retry-After` taşır. İçe aktarmada ERR-813: aynı anda süren içe aktarma yuvaları dolu; yanıt `Retry-After` taşır. Kodu işlemin yanıt açıklaması belirtir.",
+        "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+        "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
+      }
+    },
+    "schemas": {
+      "ProblemBody": {
+        "type": "object",
+        "description": "RFC 9457 hata gövdesi (`application/problem+json`). Null alanlar yazılmaz. Ayrıntı: docs/yonetim-api.md \"Hata gövdesi\".",
+        "required": ["type", "title", "status", "code", "instance", "correlation_id"],
+        "properties": {
+          "type": {"type": "string", "description": "`urn:aiconvertor:error:<kod>`.", "format": "uri"},
+          "title": {"type": "string", "description": "Katalogdaki sabit İngilizce mesaj."},
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "HTTP durumu; yanıtın durumuyla aynıdır."
+          },
+          "code": {
+            "type": "string",
+            "description": "Katalogdaki kod (ERR-6xx–8xx; docs/hata-kodlari.md \"Yönetim API'si kodları\")."
+          },
+          "detail": {"type": "string", "description": "Ek açıklama; yoksa yazılmaz."},
+          "instance": {"type": "string", "description": "Sorgusuz istek yolu."},
+          "correlation_id": {
+            "type": "string",
+            "description": "İsteğin korelasyon kimliği; `X-Correlation-ID` yanıt başlığıyla aynıdır."
+          },
+          "errors": {
+            "type": "array",
+            "description": "Alan hataları; yoksa yazılmaz.",
+            "items": {"$ref": "#/components/schemas/ProblemError"}
+          }
+        }
+      },
+      "ProblemError": {
+        "type": "object",
+        "description": "Bir alan hatası.",
+        "required": ["path", "code", "message"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Hatanın yeri: `$…` (JSONPath; istek gövdesi ya da snapshot biçimli gövde), `route.<ad>` (yol parametresi), `query.<ad>` (sorgu parametresi) ya da `#/…` (JSON Pointer; yalnız ERR-804'te, içe aktarılan belgedeki konum)."
+          },
+          "code": {
+            "type": "string",
+            "description": "`ConfigErrorCodes` ya da `ManagementErrorCodes` değeri; ERR kodu değildir (docs/hata-kodlari.md \"Yapılandırma doğrulama kodları\")."
+          },
+          "message": {"type": "string", "description": "Sabit İngilizce mesaj; girdideki değeri içermez."},
+          "proxy_id": {
+            "type": "string",
+            "description": "Hata bir proxy'ye aitse (dağıtım doğrulaması) o proxy'nin kimliği; yoksa yazılmaz."
+          },
+          "policy_id": {
+            "type": "string",
+            "description": "Hata bir politika tanımına aitse (dağıtım doğrulaması; yol `$.policies[k]`, `$.proxies[i].policies[j]` ya da `$.proxies[i].endpoints[e].policies[j]` ile başlar) o tanımın kimliği; yoksa yazılmaz."
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "description": "Giriş isteği.",
+        "required": ["username", "password"],
+        "properties": {"username": {"type": "string"}, "password": {"type": "string", "format": "password"}},
+        "additionalProperties": false
+      },
+      "TokenResponse": {
+        "type": "object",
+        "description": "Oturum token'ı.",
+        "required": ["token", "token_id", "role", "expires_at"],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Opak Bearer token'ı (`aic_<id>_<secret>`); yalnız bu yanıtta gösterilir."
+          },
+          "token_id": {"type": "string", "description": "Token kimliği."},
+          "role": {"type": "string", "description": "Rol: `admin`, `operator` ya da `viewer`."},
+          "expires_at": {"type": "string", "format": "date-time", "description": "Oturumun bittiği an."}
+        }
+      },
+      "PasswordChangeRequest": {
+        "type": "object",
+        "description": "Parola değişikliği isteği.",
+        "required": ["current_password", "new_password"],
+        "properties": {
+          "current_password": {"type": "string", "format": "password"},
+          "new_password": {
+            "type": "string",
+            "description": "12–128 karakter; mevcut paroladan farklı.",
+            "format": "password"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApiTokenCreateRequest": {
+        "type": "object",
+        "description": "API token'ı oluşturma isteği.",
+        "required": ["name", "role"],
+        "properties": {
+          "name": {"type": "string", "description": "1–200 karakter; denetim karakteri içermez."},
+          "role": {"type": "string", "description": "Rol: `admin`, `operator` ya da `viewer`."},
+          "expires_in_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "Geçerlilik süresi (gün), 1–365; verilmezse 90.",
+            "default": 90
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApiTokenCreated": {
+        "type": "object",
+        "description": "Oluşturulan API token'ı. `token` yalnız bu yanıtta bir kez gösterilir; sunucu onu geri veremez.",
+        "required": ["id", "name", "role", "created_at", "expires_at", "token"],
+        "properties": {
+          "id": {"type": "string", "description": "Token kimliği."},
+          "name": {"type": "string"},
+          "role": {"type": "string", "description": "Rol: `admin`, `operator` ya da `viewer`."},
+          "created_at": {"type": "string", "format": "date-time"},
+          "expires_at": {"type": "string", "format": "date-time"},
+          "token": {"type": "string", "description": "Opak Bearer token'ı (`aic_<id>_<secret>`)."}
+        }
+      },
+      "ApiTokenResource": {
+        "type": "object",
+        "description": "Süresi dolmamış bir token (oturumlar dahil); token, secret ve hash içermez.",
+        "required": ["id", "name", "role", "kind", "created_at", "expires_at", "created_by"],
+        "properties": {
+          "id": {"type": "string", "description": "Token kimliği."},
+          "name": {"type": "string"},
+          "role": {"type": "string", "description": "Rol: `admin`, `operator` ya da `viewer`."},
+          "kind": {"type": "string", "description": "Tür: `api` ya da `session`."},
+          "user": {
+            "type": "string",
+            "description": "Oturum token'ının kullanıcısı; API token'ında yazılmaz."
+          },
+          "created_at": {"type": "string", "format": "date-time"},
+          "expires_at": {"type": "string", "format": "date-time"},
+          "created_by": {"type": "string", "description": "Token'ı oluşturan aktör (ör. `user:admin`)."}
+        }
+      },
+      "ApiTokenResourceList": {
+        "type": "object",
+        "description": "Token listesi; `created_at`, sonra kimlik sırasıyla.",
+        "required": ["items"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/ApiTokenResource"}}
+        }
+      },
+      "EnvironmentSummary": {
+        "type": "object",
+        "description": "Listedeki bir ortam.",
+        "required": ["name", "type", "protocol_family", "revision", "etag"],
+        "properties": {
+          "name": {"type": "string"},
+          "type": {"type": "string", "description": "Snapshot'taki ortam tipi (ör. `test`)."},
+          "protocol_family": {
+            "type": "string",
+            "description": "Snapshot'taki protokol ailesi (ör. `http_ws`)."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Etkin revizyon; dağıtım yoksa 0."
+          },
+          "etag": {
+            "type": "string",
+            "description": "Kaynağın güçlü ETag'i (tırnaklı, opak); `ETag` yanıt başlığıyla aynıdır."
+          },
+          "access_url": {
+            "type": "string",
+            "description": "Ortamın erişim adresi (FR-12.1): `ControlPlane:AccessUrlTemplate`'te `{environment}` ortam adıyla değiştirilir; sonunda `/` yoktur. Şablon yoksa yazılmaz."
+          }
+        }
+      },
+      "EnvironmentSummaryList": {
+        "type": "object",
+        "description": "Ortam listesi; ada göre ordinal sıralı.",
+        "required": ["items"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/EnvironmentSummary"}}
+        }
+      },
+      "VariableWrite": {
+        "type": "object",
+        "description": "Değişken yazma isteği.",
+        "required": ["value"],
+        "properties": {
+          "value": {"type": "string", "description": "Değer; en çok 8 192 karakter.", "maxLength": 8192},
+          "secret": {
+            "type": "boolean",
+            "description": "true ise değer şifreli saklanır ve geri okunamaz.",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "VariableResource": {
+        "type": "object",
+        "description": "Bir değişken. Secret değişkenin değeri yazılmaz.",
+        "required": ["name", "scope", "secret", "etag"],
+        "properties": {
+          "name": {"type": "string"},
+          "scope": {"type": "string", "description": "Kapsam: `global` ya da `environment`."},
+          "environment": {"type": "string", "description": "Yalnız ortama özel kapsamda: ortamın adı."},
+          "secret": {"type": "boolean"},
+          "value": {
+            "type": "string",
+            "description": "Secret olmayan değişkenin değeri; secret değişkende yazılmaz."
+          },
+          "etag": {
+            "type": "string",
+            "description": "Kaynağın güçlü ETag'i (tırnaklı, opak); `ETag` yanıt başlığıyla aynıdır."
+          }
+        }
+      },
+      "VariableResourceList": {
+        "type": "object",
+        "description": "Değişken listesi; ada göre ordinal sıralı.",
+        "required": ["items"],
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/VariableResource"}}
+        }
+      },
+      "ProxySummary": {
+        "type": "object",
+        "description": "Listedeki bir proxy taslağı.",
+        "required": ["id", "name", "type", "base_path", "etag", "version", "deployments"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "type": {"type": "string", "description": "Snapshot'taki proxy türü (ör. `rest`)."},
+          "base_path": {"type": "string"},
+          "etag": {
+            "type": "string",
+            "description": "Kaynağın güçlü ETag'i (tırnaklı, opak); `ETag` yanıt başlığıyla aynıdır."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Taslağın sürümü; her yazımda artar. Dağıtım isteğinin `proxy_version`'ı bu değerdir; istemci sürümü ETag'den çıkarmaz."
+          },
+          "deployments": {
+            "type": "array",
+            "description": "Taslağın dağıtıldığı ortamlar, ortam adı sırasıyla.",
+            "items": {"$ref": "#/components/schemas/ProxyDeploymentRef"}
+          }
+        }
+      },
+      "ProxySummaryList": {
+        "type": "object",
+        "description": "Proxy listesi; kimliğe göre ordinal sıralı.",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/ProxySummary"}}}
+      },
+      "ProxyDeploymentRef": {
+        "type": "object",
+        "description": "Bir proxy'nin bir ortamdaki dağıtımı.",
+        "required": ["environment", "revision", "proxy_version"],
+        "properties": {
+          "environment": {"type": "string"},
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Proxy'yi içeren etkin revizyon."
+          },
+          "proxy_version": {"type": "integer", "format": "int64", "description": "Dağıtılan taslak sürümü."}
+        }
+      },
+      "ProxyImportRequest": {
+        "type": "object",
+        "description": "OpenAPI 3.x ya da Swagger 2.0 belgesinden proxy taslağı oluşturma isteği.",
+        "required": ["proxy_id", "source"],
+        "properties": {
+          "proxy_id": {"type": "string", "description": "Oluşturulacak proxy'nin kimliği."},
+          "name": {"type": ["string", "null"], "description": "Verilmezse belgenin `info.title` değeri."},
+          "base_path": {"type": ["string", "null"], "description": "Verilmezse sunucu URL'sinin yolu."},
+          "targets": {
+            "type": ["array", "null"],
+            "description": "Hedef URL'leri (1–64); her biri `primary` ve ağırlığı 1 olur. Verilmezse sunucu URL'sinin origin'i.",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "source": {"$ref": "#/components/schemas/ImportSource"}
+        },
+        "additionalProperties": false
+      },
+      "ImportSource": {
+        "type": "object",
+        "description": "API tanımının kaynağı: `url` ve `content`'ten tam biri verilir.",
+        "properties": {
+          "url": {
+            "type": ["string", "null"],
+            "description": "Belgenin mutlak http/https URL'si; kontrol düzleminin Outbound Guard kurallarıyla çekilir."
+          },
+          "content": {
+            "type": ["string", "null"],
+            "description": "Belgenin kendisi (JSON ya da YAML); en çok 5 MiB (UTF-8)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProxyImportResult": {
+        "type": "object",
+        "description": "İçe aktarmanın sonucu.",
+        "required": ["id", "etag", "specification_version", "endpoint_count"],
+        "properties": {
+          "id": {"type": "string"},
+          "etag": {
+            "type": "string",
+            "description": "Kaynağın güçlü ETag'i (tırnaklı, opak); `ETag` yanıt başlığıyla aynıdır."
+          },
+          "specification_version": {
+            "type": "string",
+            "description": "Belgenin sürümü: `3.0`, `3.1` ya da `2.0`."
+          },
+          "endpoint_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Oluşturulan endpoint sayısı."
+          }
+        }
+      },
+      "DeploymentRequest": {
+        "type": "object",
+        "description": "Dağıtım isteği. Alanlar arası kurallar işlemin açıklamasındadır (422 ERR-602).",
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Eylem: `deploy`, `undeploy`, `redeploy` ya da `rollback`."
+          },
+          "proxy_id": {
+            "type": ["string", "null"],
+            "description": "deploy ve undeploy'da zorunlu; diğer eylemlerde verilmez."
+          },
+          "proxy_version": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "Yalnız deploy'da: gözden geçirilen taslak sürümü; farklıysa 409 ERR-807. Değer `GET /v1/proxies` öğesinin `version` alanıdır."
+          },
+          "target_revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "Yalnız rollback'te: hedef revizyon; verilmezse etkin − 1."
+          },
+          "expected_revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "İyimser kilit (FR-12.5): ortamın beklenen etkin revizyonu; `dry_run` false iken zorunlu. İlk dağıtımda 0.",
+            "minimum": 0
+          },
+          "description": {
+            "type": ["string", "null"],
+            "description": "En çok 500 karakter; denetim karakteri içermez.",
+            "maxLength": 500
+          },
+          "keep": {
+            "type": "boolean",
+            "description": "Revizyonu temizlikte silinmeyecek olarak işaretler.",
+            "default": false
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "true ise doğrulanır ama hiçbir şey yazılmaz.",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeploymentResult": {
+        "type": "object",
+        "description": "Dağıtım işleminin sonucu.",
+        "required": ["environment", "action", "dry_run", "proxies"],
+        "properties": {
+          "environment": {"type": "string"},
+          "action": {
+            "type": "string",
+            "description": "Eylem: `deploy`, `undeploy`, `redeploy` ya da `rollback`."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Oluşan revizyon; `dry_run`'da yazılmaz."
+          },
+          "dry_run": {"type": "boolean"},
+          "proxies": {
+            "type": "array",
+            "description": "Yeni snapshot'taki proxy kimlikleri, snapshot sırasıyla.",
+            "items": {"type": "string"}
+          }
+        }
+      },
+      "EnvironmentDeployment": {
+        "type": "object",
+        "description": "Bir ortamın etkin dağıtımı.",
+        "required": ["environment", "revision", "proxies"],
+        "properties": {
+          "environment": {"type": "string"},
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Etkin revizyon; dağıtım yoksa 0."
+          },
+          "proxies": {
+            "type": "array",
+            "description": "Etkin revizyondaki proxy'ler, snapshot sırasıyla.",
+            "items": {"$ref": "#/components/schemas/DeployedProxy"}
+          },
+          "access_url": {
+            "type": "string",
+            "description": "Ortamın erişim adresi (FR-12.1); sonunda `/` yoktur. `ControlPlane:AccessUrlTemplate` yoksa yazılmaz."
+          }
+        }
+      },
+      "DeployedProxy": {
+        "type": "object",
+        "description": "Etkin revizyondaki bir proxy.",
+        "required": ["id", "name", "base_path", "proxy_version", "deployed_at", "deployed_by"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "base_path": {"type": "string"},
+          "proxy_version": {"type": "integer", "format": "int64", "description": "Dağıtılan taslak sürümü."},
+          "deployed_at": {"type": "string", "format": "date-time"},
+          "deployed_by": {"type": "string", "description": "Dağıtan aktör."},
+          "url": {
+            "type": "string",
+            "description": "Proxy'nin adresi: ortamın erişim adresi ve `base_path` (taban yolu `/` ise adres `/` ile biter). `ControlPlane:AccessUrlTemplate` yoksa yazılmaz."
+          }
+        }
+      },
+      "RevisionSummary": {
+        "type": "object",
+        "description": "Revizyon geçmişindeki bir kayıt.",
+        "required": ["revision", "action", "keep", "created_at", "actor"],
+        "properties": {
+          "revision": {"type": "integer", "format": "int64"},
+          "action": {
+            "type": "string",
+            "description": "Eylem: `deploy`, `undeploy`, `redeploy` ya da `rollback`."
+          },
+          "proxy_id": {"type": "string", "description": "deploy ve undeploy'da hedef proxy."},
+          "source_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rollback'te hedef alınan revizyon."
+          },
+          "description": {"type": "string"},
+          "keep": {"type": "boolean"},
+          "created_at": {"type": "string", "format": "date-time"},
+          "actor": {"type": "string"}
+        }
+      },
+      "RevisionSummaryList": {
+        "type": "object",
+        "description": "Revizyon listesi; en yeni önce.",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/RevisionSummary"}}}
+      },
+      "RevisionKeepRequest": {
+        "type": "object",
+        "description": "Revizyonun \"asla silme\" işareti (FR-12.4). `keep` zorunludur; yoksa, null ya da mantıksal değer değilse 400 ERR-601.",
+        "required": ["keep"],
+        "properties": {
+          "keep": {"type": "boolean", "description": "true: revizyon silinmez ve budanmaz; false: işaret kalkar."}
+        },
+        "additionalProperties": false
+      },
+      "EnrollmentTokenRequest": {
+        "type": "object",
+        "description": "Worker kayıt token'ı üretme isteği; `{}` geçerlidir. Alan hataları 422 ERR-602'dir: `ttl_seconds` aralık dışındaysa `out_of_range` (`$.ttl_seconds`), `worker_name` kimlik kuralına uymuyorsa `invalid_value` (`$.worker_name`).",
+        "properties": {
+          "ttl_seconds": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "Token'ın ömrü (saniye), 60–900; verilmezse 900. Üst sınır iç protokolün kayıt token'ı ömrüdür (docs/senkron-protokolu.md \"Kayıt token'ı\").",
+            "minimum": 60,
+            "maximum": 900,
+            "default": 900
+          },
+          "worker_name": {
+            "type": ["string", "null"],
+            "description": "Token'la kayıt olacak Worker'ın görünen adı; kimlik kuralına uyar."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EnrollmentTokenResponse": {
+        "type": "object",
+        "description": "Üretilen kayıt token'ı. `token` yalnız bu yanıtta bir kez gösterilir; sunucu yalnız secret'ın özetini saklar ve token'ı geri veremez.",
+        "required": ["id", "environment", "token", "expires_at"],
+        "properties": {
+          "id": {"type": "string", "description": "Token kimliği (16 küçük harf hex); gizli değildir."},
+          "environment": {
+            "type": "string",
+            "description": "Token'ın bağlı olduğu ortam; token'la kayıt olan Worker bu ortama aittir."
+          },
+          "token": {
+            "type": "string",
+            "description": "Tek kullanımlık kayıt token'ı (`aic1.<id>.<secret>.<pin>`, 109 karakter; docs/senkron-protokolu.md \"Kayıt token'ı\")."
+          },
+          "expires_at": {"type": "string", "format": "date-time", "description": "Token'ın geçerliliğinin bittiği an."},
+          "worker_name": {"type": "string", "description": "İstekteki Worker adı; verilmediyse yazılmaz."}
+        }
+      },
+      "WorkerSummary": {
+        "type": "object",
+        "description": "Bir ortamın kayıtlı Worker'ı ve durumu (MR-14). Rapor alanları bu kontrol düzlemi sürecinin aldığı son rapordan gelir; rapor yoksa yazılmaz.",
+        "required": [
+          "id",
+          "environment",
+          "status",
+          "reasons",
+          "target_revision",
+          "enrolled_at",
+          "certificate_not_after"
+        ],
+        "properties": {
+          "id": {"type": "string", "description": "Kayıtta kontrol düzleminin atadığı Worker kimliği (32 küçük harf hex)."},
+          "environment": {"type": "string", "description": "Worker'ın ait olduğu ortam."},
+          "name": {"type": "string", "description": "Worker'ın görünen adı; yoksa yazılmaz."},
+          "status": {
+            "type": "string",
+            "description": "`in_sync`: neden yok; `degraded`: `reasons` en az bir neden içerir.",
+            "enum": ["in_sync", "degraded"]
+          },
+          "reasons": {
+            "type": "array",
+            "description": "Degraded nedenleri, bu sırayla: `never_reported` (bu kontrol düzlemi sürecinde rapor yok), `heartbeat_lost` (son rapordan bu yana 15 saniyeden uzun süre geçti), `revision_behind` (uygulanan revizyon hedef revizyon değil), `revision_rejected` (hedef revizyon reddedildi), `identity_rejected` (Worker ortamın güncel kimlik kümesi neslini reddetti). Hedef revizyon 0 iken `revision_behind` ve `revision_rejected` üretilmez. `in_sync`'te boştur.",
+            "items": {
+              "type": "string",
+              "enum": ["never_reported", "heartbeat_lost", "revision_behind", "revision_rejected", "identity_rejected"]
+            }
+          },
+          "applied_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Worker'ın son raporundaki etkin revizyon; yoksa yazılmaz."
+          },
+          "target_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Ortamın etkin revizyonu; revizyon yoksa 0.",
+            "minimum": 0
+          },
+          "rejected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Worker'ın son reddettiği revizyon; yoksa yazılmaz."
+          },
+          "rejected_code": {
+            "type": "string",
+            "description": "Reddin kodu (docs/senkron-protokolu.md \"Ret kodları\"); yoksa yazılmaz."
+          },
+          "last_seen_at": {"type": "string", "format": "date-time", "description": "Son raporun alındığı an; yoksa yazılmaz."},
+          "address": {
+            "type": "string",
+            "description": "Son raporun geldiği bağlantının uzak IP adresi (metin); yoksa yazılmaz."
+          },
+          "enrolled_at": {"type": "string", "format": "date-time", "description": "Worker'ın kayıt olduğu an."},
+          "certificate_not_after": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Worker sertifikasının bitiş anı."
+          }
+        }
+      },
+      "WorkerSummaryList": {
+        "type": "object",
+        "description": "Worker listesi; kimliğe göre ordinal sıralı.",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/WorkerSummary"}}}
+      },
+      "WorkerDeploymentResult": {
+        "type": "object",
+        "description": "Bir Worker'ın bir revizyondaki dağıtım sonucu (FR-12.5).",
+        "required": ["worker_id", "result"],
+        "properties": {
+          "worker_id": {"type": "string", "description": "Worker kimliği."},
+          "name": {"type": "string", "description": "Worker'ın görünen adı; yoksa yazılmaz."},
+          "result": {
+            "type": "string",
+            "description": "`applied`: Worker bu revizyonu ya da daha yenisini uyguladı; `rejected`: Worker bu revizyonu reddetti (`code` nedeni verir); `pending`: henüz ikisi de değil.",
+            "enum": ["applied", "pending", "rejected"]
+          },
+          "code": {
+            "type": "string",
+            "description": "`rejected`'te reddin kodu (docs/senkron-protokolu.md \"Ret kodları\"); yoksa yazılmaz."
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Worker'ın son raporunun alındığı an; rapor yoksa yazılmaz."
+          },
+          "address": {
+            "type": "string",
+            "description": "Worker'ın son raporunun geldiği bağlantının uzak IP adresi (metin); rapor yoksa yazılmaz."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Revizyonun oluşturulduğu andan (`created_at`), kontrol düzleminin bu Worker'dan `applied_revision` değeri bu revizyon olan ilk raporu aldığı ana kadar geçen süre (milisaniye). Worker revizyonu henüz uygulamadıysa ya da daha yeni bir revizyondaysa yazılmaz.",
+            "minimum": 0
+          }
+        }
+      },
+      "RevisionWorkerResults": {
+        "type": "object",
+        "description": "Bir revizyonun Worker bazında dağıtım sonucu (FR-12.5). Revizyon ortamın bütün Worker'larında uygulanmadıkça başarılı sayılmaz.",
+        "required": ["environment", "revision", "status", "workers"],
+        "properties": {
+          "environment": {"type": "string"},
+          "revision": {"type": "integer", "format": "int64"},
+          "status": {
+            "type": "string",
+            "description": "Toplu sonuç: en az bir Worker `rejected` ise `failed`; Worker varsa ve hepsi `applied` ise `succeeded`; diğer durumlarda (Worker yoksa da) `pending`.",
+            "enum": ["succeeded", "failed", "pending"]
+          },
+          "workers": {
+            "type": "array",
+            "description": "Ortamın kayıtlı Worker'ları, kimliğe göre ordinal sıralı.",
+            "items": {"$ref": "#/components/schemas/WorkerDeploymentResult"}
+          }
+        }
+      },
+      "ConsumerCreateRequest": {
+        "type": "object",
+        "description": "Tüketici oluşturma isteği. Tüketici kurulum geneldir; kimlik bilgileri ortam başınadır. Alan hatası 422 ERR-602'dir: `id` kimlik kuralına uymuyorsa `invalid_value` (`$.id`).",
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Tüketici kimliği: 1–64 karakter, yalnız ASCII `[a-z0-9-]`. Oluşturulduktan sonra değişmez (FR-10.4)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConsumerSummary": {
+        "type": "object",
+        "description": "Listedeki bir tüketici.",
+        "required": ["id", "created_at"],
+        "properties": {
+          "id": {"type": "string", "description": "Tüketici kimliği."},
+          "created_at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "ConsumerSummaryList": {
+        "type": "object",
+        "description": "Tüketici listesi; kimliğe göre ordinal sıralı.",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/ConsumerSummary"}}}
+      },
+      "ConsumerResource": {
+        "type": "object",
+        "description": "Bir tüketici ve bütün ortamlardaki kimlik bilgileri.",
+        "required": ["id", "created_at", "credentials"],
+        "properties": {
+          "id": {"type": "string", "description": "Tüketici kimliği."},
+          "created_at": {"type": "string", "format": "date-time"},
+          "credentials": {
+            "type": "array",
+            "description": "Tüketicinin kimlik bilgileri; önce `environment`'a, sonra `id`'ye göre ordinal sıralı. Secret ve secret özeti içermez.",
+            "items": {"$ref": "#/components/schemas/CredentialSummary"}
+          }
+        }
+      },
+      "CredentialSummary": {
+        "type": "object",
+        "description": "Bir kimlik bilgisinin özeti; secret ve secret özeti içermez.",
+        "required": ["id", "environment", "type", "created_at"],
+        "properties": {
+          "id": {"type": "string", "description": "Kimlik bilgisi kimliği."},
+          "environment": {"type": "string", "description": "Kimlik bilgisinin geçerli olduğu ortam."},
+          "type": {"type": "string", "description": "Tür: `api_key`, `basic` ya da `client`."},
+          "created_at": {"type": "string", "format": "date-time"},
+          "client_id": {"type": "string", "description": "OAuth2 istemci kimliği; yalnız `client` türünde yazılır."},
+          "token_ttl_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Erişim token'ının ömrü (saniye); yalnız `client` türünde yazılır.",
+            "minimum": 60,
+            "maximum": 86400
+          }
+        }
+      },
+      "CredentialCreateRequest": {
+        "type": "object",
+        "description": "Bir tüketiciye ortamda kimlik bilgisi oluşturma isteği. Alan hataları 422 ERR-602'dir: `type` tanımlı türlerden biri değilse `invalid_value` (`$.type`); `token_ttl_seconds` `client` dışındaki türde verilmişse `invalid_value`, aralık dışındaysa `out_of_range` (`$.token_ttl_seconds`).",
+        "required": ["type"],
+        "properties": {
+          "type": {"type": "string", "description": "Tür: `api_key`, `basic` ya da `client`."},
+          "token_ttl_seconds": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "Erişim token'ının ömrü (saniye), 60–86400; yalnız `client` türünde verilebilir. Verilmezse 3600.",
+            "minimum": 60,
+            "maximum": 86400,
+            "default": 3600
+          }
+        },
+        "additionalProperties": false
+      },
+      "CredentialCreatedResponse": {
+        "type": "object",
+        "description": "Oluşturulan kimlik bilgisi. `secret` `api_key`'de API anahtarı, `basic`'te parola, `client`'ta istemci secret'ıdır; sunucu onu geri veremez.",
+        "required": ["id", "consumer", "environment", "type", "created_at", "secret"],
+        "properties": {
+          "id": {"type": "string", "description": "Kimlik bilgisi kimliği."},
+          "consumer": {"type": "string", "description": "Kimlik bilgisinin tüketicisi."},
+          "environment": {"type": "string", "description": "Kimlik bilgisinin geçerli olduğu ortam."},
+          "type": {"type": "string", "description": "Tür: `api_key`, `basic` ya da `client`."},
+          "created_at": {"type": "string", "format": "date-time"},
+          "secret": {
+            "type": "string",
+            "description": "Yalnız bu yanıtta bir kez gösterilir; kontrol düzleminde yalnız özeti saklanır."
+          },
+          "username": {"type": "string", "description": "Basic kullanıcı adı; yalnız `basic` türünde yazılır."},
+          "client_id": {"type": "string", "description": "OAuth2 istemci kimliği; yalnız `client` türünde yazılır."},
+          "token_ttl_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Erişim token'ının ömrü (saniye); yalnız `client` türünde yazılır.",
+            "minimum": 60,
+            "maximum": 86400
+          }
+        }
+      },
+      "SigningKeyResource": {
+        "type": "object",
+        "description": "Ortamın erişim token'ı imza anahtarı; özel ve genel anahtar içermez. Ortamda en çok iki anahtar bulunur: etkin anahtar ve bir önceki.",
+        "required": ["kid", "environment", "algorithm", "created_at", "active"],
+        "properties": {
+          "kid": {"type": "string", "description": "Anahtar kimliği (JWS `kid`)."},
+          "environment": {"type": "string", "description": "Anahtarın ortamı."},
+          "algorithm": {"type": "string", "description": "İmza algoritması: `ES256`."},
+          "created_at": {"type": "string", "format": "date-time"},
+          "active": {"type": "boolean", "description": "Yeni token'lar bu anahtarla imzalanıyorsa `true`."}
+        }
+      },
+      "SigningKeyResourceList": {
+        "type": "object",
+        "description": "İmza anahtarı listesi; `created_at` azalan, eşitlikte `kid` ordinal sıralı.",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/SigningKeyResource"}}}
+      },
+      "ProxyKeyResource": {
+        "type": "object",
+        "description": "Proxy'nin bir ortamdaki anahtarı (FR-1.4, K-034); secret ve secret özeti içermez.",
+        "required": ["client_id", "created_at"],
+        "properties": {
+          "client_id": {"type": "string", "description": "`pk-` ve 32 küçük harf hex."},
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Anahtarın ilk üretildiği zaman; yenileme değiştirmez."
+          },
+          "rotated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Son yenileme zamanı; anahtar hiç yenilenmediyse yazılmaz."
+          }
+        }
+      },
+      "ProxyKeyCreated": {
+        "type": "object",
+        "description": "Üretilen ya da yenilenen anahtar. `client_secret` yalnız bu yanıtta bir kez gösterilir; kontrol düzlemi yalnız özetini saklar ve onu geri veremez. İstemci Basic (RFC 7617) `client_id:client_secret` gönderir (`proxy-key` politikası).",
+        "required": ["client_id", "client_secret", "created_at"],
+        "properties": {
+          "client_id": {"type": "string", "description": "`pk-` ve 32 küçük harf hex; yenileme yeni bir değer üretir."},
+          "client_secret": {
+            "type": "string",
+            "description": "32 rastgele baytın 43 karakterlik dolgusuz base64url yazımı; yalnız bu yanıtta gösterilir."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Anahtarın ilk üretildiği zaman; yenileme değiştirmez."
+          },
+          "rotated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Yenileme zamanı; yalnız yenileme yanıtında yazılır."
+          }
+        }
+      },
+      "ProxyKeyRotateRequest": {
+        "type": "object",
+        "description": "Anahtar yenileme isteği. Yenileme yalnız `confirm` `true` ise uygulanır; alan yoksa, null ya da `false` ise 422 ERR-602 `confirmation_required` (`$.confirm`) döner ve anahtar değişmez.",
+        "properties": {
+          "confirm": {"type": ["boolean", "null"], "description": "Yenilemenin açık onayı; `true` olmalıdır."}
+        },
+        "additionalProperties": false
+      },
+      "EnvironmentCertificateList": {
+        "type": "object",
+        "description": "Ortamın etkin revizyonundaki TLS sertifikaları (FR-17.4, K-031 (g)); PEM ve özel anahtar içermez.",
+        "required": ["environment", "items"],
+        "properties": {
+          "environment": {"type": "string"},
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sertifikaların okunduğu etkin revizyon; etkin revizyon yoksa yazılmaz."
+          },
+          "items": {
+            "type": "array",
+            "description": "Önce keystore'lar, sonra truststore'lar; her grup ordinal ad sırasıyla. Etkin revizyon yoksa boştur.",
+            "items": {"$ref": "#/components/schemas/EnvironmentCertificateEntry"}
+          }
+        }
+      },
+      "EnvironmentCertificateEntry": {
+        "type": "object",
+        "description": "Bir keystore zinciri ya da truststore paketi ve süre aşaması.",
+        "required": ["kind", "name", "not_after", "remaining_days", "stage", "certificates"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["keystore", "truststore"]},
+          "name": {"type": "string", "description": "Keystore ya da truststore adı."},
+          "not_after": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Sertifikaların en erken bitişi; keystore'da yaprak ve ara sertifikalar sayılır."
+          },
+          "remaining_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`not_after`'a kalan tam gün: pozitifse yukarı, değilse aşağı yuvarlanır; tam bitişte 0."
+          },
+          "stage": {
+            "type": "string",
+            "description": "`not_after`'a göre süre aşaması: kalan süre 30 günden uzunsa `ok`; en çok 30, 14 ya da 7 günse `30`, `14` ya da `7`; süre dolduysa (kalan ≤ 0) `expired`.",
+            "enum": ["ok", "30", "14", "7", "expired"]
+          },
+          "certificates": {
+            "type": "array",
+            "description": "Sertifikalar, PEM sırasıyla.",
+            "items": {"$ref": "#/components/schemas/CertificateSummary"}
+          }
+        }
+      },
+      "CertificateSummary": {
+        "type": "object",
+        "description": "Bir sertifikanın özeti; PEM ve anahtar içermez.",
+        "required": ["subject", "issuer", "sha256", "not_before", "not_after"],
+        "properties": {
+          "subject": {"type": "string", "description": "Konu ayırt edici adı (ör. `CN=api.example.com`)."},
+          "issuer": {"type": "string", "description": "Düzenleyenin ayırt edici adı."},
+          "sha256": {"type": "string", "description": "DER'in SHA-256 özeti, 64 küçük harf hex.", "pattern": "^[0-9a-f]{64}$"},
+          "not_before": {"type": "string", "format": "date-time"},
+          "not_after": {"type": "string", "format": "date-time"}
+        }
+      },
+      "TracingStatus": {
+        "type": "object",
+        "description": "Ortamın izleme oturumu (FR-11.5 çekirdeği, K-036 (e)).",
+        "required": ["environment", "active"],
+        "properties": {
+          "environment": {"type": "string"},
+          "active": {
+            "type": "boolean",
+            "description": "Kontrol düzleminin saatiyle `until` > şimdi ise true; oturum 5 dk sonra kendiliğinden kapanır."
+          },
+          "proxy_id": {
+            "type": "string",
+            "description": "Son oturumun proxy süzgeci; süzgeç yoksa ya da oturum durdurulduysa yazılmaz."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Son oturumun başlangıcı; oturum durdurulduysa ya da hiç başlamadıysa yazılmaz."
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Son oturumun bitişi: `started_at` + 300 sn; oturum durdurulduysa ya da hiç başlamadıysa yazılmaz."
+          },
+          "started_by": {
+            "type": "string",
+            "description": "Son oturumu başlatan aktör (ör. `user:admin`, `token:<id>`); oturum durdurulduysa yazılmaz."
+          }
+        }
+      },
+      "TracingRequest": {
+        "type": "object",
+        "description": "İzleme başlatma isteği. Bütün proxy'ler için gövde `{}`'dir.",
+        "properties": {
+          "proxy_id": {
+            "type": ["string", "null"],
+            "description": "Yalnız bu proxy'nin istekleri izlenir; yoksa ya da null ise bütün proxy'ler. Biçim proxy kimliği kuralıdır (1–64 karakter `[a-z0-9-]`; aksi 422 `invalid_value`); taslağı olmayan proxy 422 `unknown_proxy` alır."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConfigSnapshot": {
+        "type": "object",
+        "description": "Bir revizyonun snapshot'ı (docs/snapshot-bicimi.md \"Kök (`ConfigSnapshot`)\"), Core'un kanonik biçimiyle: alanlar varsayılanlarıyla ve belgedeki sırayla yazılır. Parçaları snapshot biçimli şemalardır.",
+        "required": ["schema_version", "revision", "environment", "proxies"],
+        "properties": {
+          "schema_version": {"type": "integer", "format": "int32", "description": "Snapshot şema sürümü; şu an yalnız 1."},
+          "revision": {"type": "integer", "format": "int64", "description": "Ortamın revizyon numarası."},
+          "environment": {"$ref": "#/components/schemas/EnvironmentDefinition"},
+          "variables": {
+            "type": "object",
+            "description": "Snapshot'ın `${AD}` ile başvurduğu değişkenler. Dışa aktarımda değer yalnız değişken bugün etkin kapsamda secret değilse ve bugünkü değeri revizyondakiyle aynıysa açıktır; aksi halde `***`'dır.",
+            "additionalProperties": {"type": "string"}
+          },
+          "policies": {"$ref": "#/components/schemas/PolicyDefinitions"},
+          "error_templates": {"$ref": "#/components/schemas/ErrorTemplates"},
+          "proxies": {
+            "type": "array",
+            "description": "Dağıtılmış proxy'ler, revizyondaki sırayla.",
+            "items": {"$ref": "#/components/schemas/ApiProxy"}
+          }
+        },
+        "additionalProperties": false
+      },
+      "EnvironmentDefinition": {
+        "type": "object",
+        "description": "Snapshot'taki `environment` nesnesi (docs/snapshot-bicimi.md \"`environment` (`EnvironmentDefinition`)\"). Core'un katı parça okuyucusuyla okunur ve kanonik biçimde yazılır; okuma hataları 400 ERR-601, doğrulama hataları 422 ERR-602'dir. Alt nesnelerin alanları snapshot biçimindedir.",
+        "required": ["name", "type", "protocol_family"],
+        "properties": {
+          "name": {"type": "string", "description": "Ortam adı."},
+          "type": {"type": "string", "description": "Ortam tipi (MR-4).", "enum": ["test", "production"]},
+          "protocol_family": {
+            "type": "string",
+            "description": "Dinleyici protokol ailesi (MR-4).",
+            "enum": ["http", "grpc", "http_ws"]
+          },
+          "trusted_proxies": {
+            "type": "array",
+            "description": "Güvenilen ara proxy'ler (CIDR).",
+            "items": {"type": "string"}
+          },
+          "forwarded_header": {
+            "type": "string",
+            "description": "Gerçek istemci IP'sinin okunduğu başlık (FR-4.7).",
+            "enum": ["x_forwarded_for", "forwarded"],
+            "default": "x_forwarded_for"
+          },
+          "trusted_forwarded_hosts": {
+            "type": "array",
+            "description": "Kabul edilen iletilen host değerleri (FR-4.7).",
+            "items": {"type": "string"}
+          },
+          "outbound": {
+            "type": "object",
+            "description": "Outbound Guard izin ve engel listeleri (`OutboundSettings`)."
+          },
+          "tls": {
+            "type": ["object", "null"],
+            "description": "Ortamın TLS malzemesi (`TlsSettings`, FR-17.4): ad → keystore (`KeystoreSettings`: `certificate_chain` PEM zinciri ve özel anahtarı taşıyan secret değişkene tek bir `${AD}` başvurusu olan `private_key`), ad → truststore PEM'i, HTTPS dinleyicisinin keystore'u (`server_certificate`) ve istemci sertifikası kipi (`client_certificate_mode`: `none`, `optional`). Özel anahtar bu nesnede hiçbir zaman düz metin olarak bulunmaz."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApiProxy": {
+        "type": "object",
+        "description": "Snapshot'taki bir `proxies[]` öğesi (docs/snapshot-bicimi.md \"`proxies[]` (`ApiProxy`)\"). Core'un katı parça okuyucusuyla okunur ve kanonik biçimde yazılır; okuma hataları 400 ERR-601, doğrulama hataları 422 ERR-602'dir. Alt nesnelerin alanları snapshot biçimindedir.",
+        "required": ["id", "name", "type", "base_path", "endpoints", "upstream"],
+        "properties": {
+          "id": {"type": "string", "description": "Proxy kimliği."},
+          "name": {"type": "string", "description": "Görünen ad."},
+          "metadata": {"$ref": "#/components/schemas/ProxyMetadata"},
+          "type": {"type": "string", "description": "Proxy türü.", "enum": ["rest"]},
+          "base_path": {"type": "string", "description": "Taban yolu (ör. `/orders`)."},
+          "timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Upstream zaman aşımı (saniye).",
+            "default": 30
+          },
+          "deadline_seconds": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "Retry ve failover dahil toplam istek süresi (saniye, FR-2.6)."
+          },
+          "endpoints": {
+            "type": "array",
+            "description": "Endpoint'ler (`ApiEndpoint`).",
+            "items": {"type": "object"}
+          },
+          "upstream": {"type": "object", "description": "Hedef kümesi (`Upstream`)."},
+          "policies": {
+            "type": "array",
+            "description": "Proxy seviyesindeki yerel politikalar.",
+            "items": {"$ref": "#/components/schemas/PolicyDefinition"}
+          },
+          "global_policies": {
+            "type": "array",
+            "description": "Proxy seviyesinde uygulanan global politika kimlikleri.",
+            "items": {"type": "string"}
+          },
+          "error_templates": {"$ref": "#/components/schemas/ErrorTemplates"},
+          "error_handling": {
+            "type": ["object", "null"],
+            "description": "Upstream yanıtının hata sayılma koşulu (`ErrorHandlingSettings`, FR-2.9)."
+          },
+          "proxy_key": {
+            "type": ["object", "null"],
+            "readOnly": true,
+            "description": "Proxy'nin ortamdaki anahtarı (`ProxyKeySettings`, FR-1.4, K-034): `client_id` (`pk-` ve 32 küçük harf hex) ve secret'ın özeti `secret_hash` (`s1:` ve 43 base64url karakter). Kontrol düzlemi doldurur; taslak gövdesinde 422 (ERR-602 `invalid_value`, yol `$.proxy_key`). Revizyon snapshot'ının dışa aktarımında `secret_hash` `***`'dır.",
+            "required": ["client_id", "secret_hash"],
+            "properties": {
+              "client_id": {"type": "string", "description": "`pk-` ve 32 küçük harf hex."},
+              "secret_hash": {"type": "string", "description": "`s1:` ve 43 base64url karakter."}
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProxyMetadata": {
+        "type": "object",
+        "description": "Proxy'nin meta verisi (FR-1.4; docs/snapshot-bicimi.md \"`proxies[].metadata` (`ProxyMetadata`)\"). Trafik davranışı yoktur; null ya da eksikse yoktur. Nesne varken `categories`, `usage` ve `sharing` varsayılanlarıyla da yazılır, `description` yalnız değeri varsa yazılır. Bilinmeyen alt alan ve tanımsız enum değeri 400 ERR-601 (`invalid_json`); doğrulama hataları 422 ERR-602'dir (yollar `$.metadata.description`, `$.metadata.categories`, `$.metadata.categories[k]`). `${` düz metindir.",
+        "properties": {
+          "description": {
+            "type": ["string", "null"],
+            "description": "Açıklama: 1–1 000 UTF-16 kod birimi (aksi 422 `out_of_range`); `\\n` dışında denetim karakteri ve eşi olmayan vekil yoktur (aksi 422 `invalid_value`)."
+          },
+          "categories": {
+            "type": "array",
+            "description": "Kategoriler (portalda bulunabilirlik): en çok 16 öğe (aksi 422 `out_of_range`); öğe 1–64 karakter `[a-z0-9-]`, harf ya da rakamla başlar ve biter, tekrarsızdır (aksi 422 `invalid_value`, yol `$.metadata.categories[k]`).",
+            "items": {"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$"},
+            "maxItems": 16,
+            "uniqueItems": true,
+            "default": []
+          },
+          "usage": {
+            "type": "string",
+            "description": "Kullanım: `publisher` (yayıncı) ya da `consumer` (tüketici).",
+            "enum": ["publisher", "consumer"],
+            "default": "publisher"
+          },
+          "sharing": {
+            "type": "string",
+            "description": "Paylaşım tipi: `internal` (iç) ya da `external` (dış).",
+            "enum": ["internal", "external"],
+            "default": "internal"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorTemplates": {
+        "type": "object",
+        "description": "Hata şablonu sözlüğü (FR-4.6; docs/snapshot-bicimi.md \"`error_templates.<anahtar>` (`ErrorTemplate`)\"). Anahtar `default`, veri düzlemi kodu (ERR-501 hariç) ya da `ERR-9xx`'tir; `/v1` kodları anahtar olamaz. Anahtarlar ordinal sırayla yazılır.",
+        "additionalProperties": {"$ref": "#/components/schemas/ErrorTemplate"}
+      },
+      "ErrorTemplate": {
+        "type": "object",
+        "description": "Bir hata şablonu; sözdizimi docs/hata-kodlari.md \"Hata şablonları\"ndadır.",
+        "required": ["body"],
+        "properties": {
+          "content_type": {
+            "type": "string",
+            "description": "Yanıtın içerik tipi.",
+            "enum": [
+              "application/json",
+              "application/problem+json",
+              "text/plain",
+              "text/html",
+              "application/xml",
+              "text/xml"
+            ],
+            "default": "application/json"
+          },
+          "body": {"type": "string", "description": "Şablon gövdesi; `#{error.code}` içermelidir."}
+        },
+        "additionalProperties": false
+      },
+      "PolicyDefinitions": {
+        "type": "array",
+        "description": "Global politika tanımları (snapshot'taki kök `policies`; docs/snapshot-bicimi.md \"`policies[]` (`PolicyDefinition`)\").",
+        "items": {"$ref": "#/components/schemas/PolicyDefinition"}
+      },
+      "PolicyDefinition": {
+        "type": "object",
+        "description": "Bir politika tanımı (docs/politikalar.md).",
+        "required": ["id", "type"],
+        "properties": {
+          "id": {"type": "string", "description": "Politika kimliği."},
+          "type": {"type": "string", "description": "Politika türü (ör. `rate-limit`)."},
+          "config": {
+            "type": "object",
+            "description": "Türe özgü ayarlar; olduğu gibi yazılır. Verilmezse `{}`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TrafficLogList": {
+        "type": "object",
+        "description": "Trafik logu kayıtları; `(at, id)` azalan (en yeni kayıt önce), `q` verilince `id` azalan (en yeni alım önce).",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/TrafficLogItem"}}}
+      },
+      "TrafficLogItem": {
+        "type": "object",
+        "description": "Log deposundaki bir trafik isteği kaydı: Worker'ın gönderdiği alanlar (docs/senkron-protokolu.md \"`TrafficLogMessage` — `records` öğesi\") ve kontrol düzleminin eklediği `id`, `environment` ve `worker_id`. Yoksa yazılmayan alanlar isteğe bağlıdır.",
+        "required": ["id", "environment", "worker_id", "at", "revision", "method", "path", "status", "duration_ms", "correlation_id", "trace_id"],
+        "properties": {
+          "id": {"type": "integer", "format": "int64", "description": "Alım sırası; `before` sayfalaması bu değerle yapılır: sunucu bu kaydın `at`'ini okur ve `(at, id)` sırasında ondan sonra gelenleri döndürür (`q` ile `id`'si küçük olanları). Taşınabilir garanti: id yeniden kullanılmaz (budanan ya da silinen kaydın id'si yeniden verilmez) ve `(at, id)` kesin bir toplam sıradır, bu yüzden `before` sayfaları ayrıktır. MVP garantisi: log deposu tek yazıcılıdır ve id sırası görünürlük sırasıdır (docs/gozlemlenebilirlik.md \"Şema\")."},
+          "environment": {"type": "string"},
+          "worker_id": {"type": "string", "description": "Kaydı gönderen Worker (sertifikasından)."},
+          "at": {"type": "string", "format": "date-time", "description": "İsteğin başladığı an (UTC, milisaniye hassasiyeti)."},
+          "revision": {"type": "integer", "format": "int64", "description": "İsteği işleyen snapshot revizyonu."},
+          "proxy_id": {"type": "string", "description": "Proxy kimliği; kimlik ucu isteğinde ve proxy eşleşmeyen istekte yazılmaz."},
+          "method": {"type": "string"},
+          "path": {"type": "string", "description": "Sorgu dizesi olmadan istek yolu; asterisk-form istekte `*`."},
+          "status": {"type": "integer", "format": "int32", "description": "İstemciye yazılan son durum kodu."},
+          "duration_ms": {"type": "number", "format": "double", "description": "Toplam süre (ms)."},
+          "client_ip": {"type": "string", "description": "İstemcinin adresi; bilinmiyorsa yazılmaz."},
+          "correlation_id": {"type": "string"},
+          "trace_id": {"type": "string", "description": "W3C trace id: 32 küçük harf hex."},
+          "error_code": {"type": "string", "description": "Ürün hata kodu; hatasız istekte yazılmaz."},
+          "consumer_id": {"type": "string"},
+          "credential_id": {"type": "string"},
+          "auth_method": {"type": "string"},
+          "proxy_key_client_id": {"type": "string"},
+          "trace": {"$ref": "#/components/schemas/TrafficLogTrace"}
+        }
+      },
+      "TrafficLogTrace": {
+        "type": "object",
+        "description": "İzlenen isteğin span'leri, yazım sırasıyla; yalnız izlenen istekte vardır (docs/gozlemlenebilirlik.md \"İzleme\").",
+        "required": ["spans", "truncated"],
+        "properties": {
+          "spans": {"type": "array", "items": {"$ref": "#/components/schemas/TrafficLogSpan"}},
+          "truncated": {"type": "boolean", "description": "Span sınırı (128) aşıldı ve fazlası yazılmadı."}
+        }
+      },
+      "TrafficLogSpan": {
+        "type": "object",
+        "description": "İzleme kaydının bir span'i.",
+        "required": ["kind", "start_microseconds", "duration_microseconds", "outcome"],
+        "properties": {
+          "kind": {"type": "string", "description": "`request_policy`, `backend_request_policy`, `upstream`, `response_policy` ya da `error_policy`."},
+          "policy_id": {"type": "string"},
+          "policy_type": {"type": "string"},
+          "start_microseconds": {"type": "integer", "format": "int64", "description": "İz başlangıcına göre başlangıç (µs)."},
+          "duration_microseconds": {"type": "integer", "format": "int64", "description": "Süre (µs)."},
+          "outcome": {"type": "string", "description": "`continue`, `rejected`, `failed`, `skipped` ya da `completed`."},
+          "skip_reason": {"type": "string", "description": "Yalnız `skipped` sonucunda: `rejected_earlier` ya da `request_failed`."},
+          "attempts": {"type": "integer", "format": "int32", "description": "Deneme numarası (1'den başlar); yalnız denemeye bağlı span'de."}
+        }
+      },
+      "AuditList": {
+        "type": "object",
+        "description": "Audit satırları; `seq` azalan (en yeni önce).",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/AuditItem"}}}
+      },
+      "AuditItem": {
+        "type": "object",
+        "description": "Bir audit satırı (FR-11.6). Eylemler ve details içerikleri docs/yonetim-api.md \"Audit eylemleri\"ndedir; secret taşımaz.",
+        "required": ["seq", "at", "actor", "action", "target", "details"],
+        "properties": {
+          "seq": {"type": "integer", "format": "int64", "description": "Sıra numarası; `before` sayfalaması bu değerle yapılır."},
+          "at": {"type": "string", "format": "date-time", "description": "Satırın yazıldığı an (UTC, mikro saniye hassasiyeti)."},
+          "actor": {"type": "string", "description": "Eylemi yapan (ör. `user:admin`, `token:<id>`, `system`)."},
+          "action": {"type": "string"},
+          "target": {"type": "string"},
+          "details": {"type": "object", "description": "Eyleme özgü ayrıntı; her zaman JSON nesnesidir (boşsa `{}`)."}
+        }
+      },
+      "TestRequest": {
+        "type": "object",
+        "description": "Test isteği (FR-11.4 çekirdeği, K-037 (h)). Alan hataları 422 ERR-602'de birlikte döner; `headers`'taki `null` öğe 400 ERR-601'dir (docs/yonetim-api.md \"Test isteği\").",
+        "required": ["method", "path"],
+        "properties": {
+          "method": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "HTTP token'ı (RFC 9110 `tchar`); olduğu gibi gönderilir. Aksi 422 `invalid_value` (`$.method`)."
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "Erişim adresine göre yol: `/` ile başlar, `//` ile başlamaz; `#`, `\\`, boşluk ve denetim karakteri içermez; sorgudan önceki kısımda `.` ve `..` segmenti (`%2e` kodlu biçimler dahil) ve kodlanmış ayırıcı (`%2F`, `%5C`; büyük/küçük harf duyarsız) yoktur. Sorgu (`?` sonrası) serbesttir. Son URI erişim adresinin altında kalmalıdır. Aksi 422 `invalid_value` (`$.path`)."
+          },
+          "headers": {
+            "type": ["array", "null"],
+            "maxItems": 32,
+            "items": {"$ref": "#/components/schemas/TestHeader"},
+            "description": "İsteğe eklenen başlıklar, sırasıyla; 32'den çok öğe 422 `out_of_range` (`$.headers`). Ad 1–128 karakterlik HTTP token'ı, değer en çok 4 096 karakter görünür ASCII, boşluk ya da yatay sekmedir (`invalid_value`). Yasak adlar (`forbidden_header`): `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Proxy-Connection`, `Proxy-Authorization`, `TE`, `Trailer`, `Upgrade`, `Expect`, `traceparent`, `tracestate`. `Content-*` başlıkları gövdeyle gönderilir."
+          },
+          "body": {
+            "type": ["string", "null"],
+            "description": "Gövde metni; UTF-8 olarak gönderilir, en çok 524 288 bayt (aksi 422 `out_of_range`, `$.body`). `Content-Type` verilmezse içerik tipi başlığı gönderilmez."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TestHeader": {
+        "type": "object",
+        "description": "Test isteğinin ya da yanıtının bir başlığı.",
+        "required": ["name", "value"],
+        "properties": {
+          "name": {"type": "string"},
+          "value": {"type": "string"}
+        },
+        "additionalProperties": false
+      },
+      "TestResponse": {
+        "type": "object",
+        "description": "Backend'in yanıtı: durum kodu, başlıklar ve gövdenin öneki.",
+        "required": ["status", "headers", "body_encoding", "body_truncated", "duration_ms", "trace_id", "url"],
+        "properties": {
+          "status": {"type": "integer", "format": "int32", "description": "Backend'in durum kodu (3xx ve 5xx dahil)."},
+          "headers": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/TestHeader"},
+            "description": "Yanıt başlıkları, sonra içerik başlıkları; her değer ayrı öğedir, en çok 100 öğe."
+          },
+          "body": {
+            "type": "string",
+            "description": "Gövdenin en çok 65 536 baytlık öneki: `body_encoding` `text` ise metin (kesilen önekin sondaki yarım UTF-8 dizisi atılır), `base64` ise önekin base64'ü. Gövdesiz yanıtta yazılmaz."
+          },
+          "body_encoding": {"type": "string", "description": "`text` (önek geçerli UTF-8) ya da `base64`."},
+          "body_truncated": {"type": "boolean", "description": "Gövde 65 536 bayttan uzundu ve kesildi."},
+          "duration_ms": {
+            "type": "number",
+            "format": "double",
+            "description": "Gönderimden gövde önekinin okunmasına kadar geçen süre (ms)."
+          },
+          "trace_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Kontrol düzleminin gönderdiği `traceparent`'ın (`00-<32 hex>-<16 hex>-01`) trace id'si."
+          },
+          "url": {"type": "string", "format": "uri", "description": "İsteğin gönderildiği mutlak URL."}
+        }
+      }
+    }
+  }
+}

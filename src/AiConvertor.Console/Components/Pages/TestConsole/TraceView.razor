@@ -1,0 +1,52 @@
+@page "/console/environments/{EnvironmentName}/traces/{TraceId}"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["trace.title"]</PageTitle>
+<h1>@T["trace.title"] <code>@TraceId</code></h1>
+@if (Valid)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    @if (Failure is not null)
+    {
+        <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+    }
+    @if (Searched)
+    {
+        @if (Record is { } record)
+        {
+            <dl>
+                <dt>@T["logs.at"]</dt>
+                <dd>@ConsoleFormat.Time(record.At)</dd>
+                <dt>@T["logs.method"]</dt>
+                <dd>@record.Method</dd>
+                <dt>@T["logs.path"]</dt>
+                <dd>@record.Path</dd>
+                <dt>@T["logs.status"]</dt>
+                <dd>@ConsoleFormat.Number(record.Status)</dd>
+                <dt>@T["logs.duration"]</dt>
+                <dd>@ConsoleFormat.Number(record.DurationMs)</dd>
+                <dt>@T["logs.proxy_id"]</dt>
+                <dd>@record.ProxyId</dd>
+                <dt>@T["trace.revision"]</dt>
+                <dd>@ConsoleFormat.Number(record.Revision)</dd>
+                <dt>@T["trace.worker"]</dt>
+                <dd>@record.WorkerId</dd>
+                <dt>@T["logs.correlation_id"]</dt>
+                <dd><code>@record.CorrelationId</code></dd>
+            </dl>
+            @if (record.Trace is { } trace)
+            {
+                <TraceTimeline Trace="@trace" DurationMs="@record.DurationMs" />
+            }
+            else
+            {
+                <p>@T["trace.not_applied"]</p>
+            }
+        }
+        else
+        {
+            <p>@T["trace.pending"]</p>
+            <RefreshMeta Seconds="RefreshSeconds" Max="RefreshLimit" Target="@SelfPath" />
+        }
+    }
+}

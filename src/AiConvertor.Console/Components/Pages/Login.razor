@@ -1,0 +1,29 @@
+@page "/console/login"
+@using Microsoft.AspNetCore.Components.Forms
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["login.title"]</PageTitle>
+<h1>@T["login.title"]</h1>
+@if (Message is not null)
+{
+    <p class="message" role="alert">@Message</p>
+}
+@if (RetryAfter is not null)
+{
+    <p class="message">@T["login.retry_after"] <strong>@RetryAfter</strong></p>
+}
+@if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}
+<form method="post" @formname="login" @onsubmit="SubmitAsync">
+    <AntiforgeryToken />
+    <p>
+        <label for="login-username">@T["login.username"]</label>
+        <input id="login-username" name="username" type="text" autocomplete="username" value="@Username" />
+    </p>
+    <p>
+        <label for="login-password">@T["login.password"]</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" />
+    </p>
+    <p><button type="submit">@T["login.submit"]</button></p>
+</form>

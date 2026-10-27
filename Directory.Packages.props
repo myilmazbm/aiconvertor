@@ -1,0 +1,21 @@
+<Project>
+  <!--
+    Merkezi paket yönetimi: izinli NuGet paketlerinin TAMAMI burada listelenir.
+    Yeni paket eklemek bir mimari karardır.
+    Kural: çalışma anında ayrı kurulum isteyen ürün (Redis, Kafka, Elasticsearch vb.) EKLENMEZ.
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup Label="Çalışma zamanı">
+    <PackageVersion Include="Yarp.ReverseProxy" Version="2.3.0" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.12" />
+    <PackageVersion Include="Npgsql" Version="10.0.3" />
+    <PackageVersion Include="Microsoft.OpenApi" Version="2.12.2" />
+    <PackageVersion Include="Microsoft.OpenApi.YamlReader" Version="2.12.2" />
+    <PackageVersion Include="SharpYaml" Version="2.1.5" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
+    <!-- Yalnız Host: Windows Hizmeti barındırması. -->
+    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.12" />
+  </ItemGroup>
+</Project>

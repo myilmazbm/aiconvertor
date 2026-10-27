@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <!-- Yönetim konsolu (FR-20, K-006, K-037): Blazor statik SSR, kontrol düzleminin yönetim dinleyicisinde /console.
+       /v1'i yalnız HTTP ile ve Core'un yerel API kanalıyla çağırır (docs/mimari.md §2, §7). Paket, wwwroot ve statik web
+       varlığı yoktur; CSS ve dil katalogları gömülü kaynaktır (K-037 (e)). -->
+  <PropertyGroup>
+    <RootNamespace>AiConvertor.Console</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AiConvertor.Core/AiConvertor.Core.csproj" />
+    <ProjectReference Include="../AiConvertor.Api.Contracts/AiConvertor.Api.Contracts.csproj" />
+  </ItemGroup>
+
+  <!-- Kaynak adları sabittir; ConsoleAssets yalnız bu adları okur. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/console.css" LogicalName="AiConvertor.Console.Assets.console.css" />
+    <EmbeddedResource Include="Text/tr.json" LogicalName="AiConvertor.Console.Text.tr.json" />
+    <EmbeddedResource Include="Text/en.json" LogicalName="AiConvertor.Console.Text.en.json" />
+    <Content Remove="Text/*.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AiConvertor.Console.Tests" />
+  </ItemGroup>
+
+</Project>

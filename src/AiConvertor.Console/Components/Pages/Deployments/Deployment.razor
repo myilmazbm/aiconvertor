@@ -1,0 +1,164 @@
+@page "/console/environments/{EnvironmentName}/deployment"
+@inherits ConsolePage
+@using AiConvertor.Api.Contracts.Common
+@using AiConvertor.Console.Components.Shared
+@using Microsoft.AspNetCore.Components.Forms
+<PageTitle>@T["deployment.title"]</PageTitle>
+<h1>@T["deployment.title"] <code>@EnvironmentName</code></h1>
+@if (Valid)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    <p>@T["deployment.body"]</p>
+    @if (LoadFailure is not null)
+    {
+        <ProblemView Status="LoadFailure.Status" Problem="LoadFailure.Problem" />
+    }
+    @if (Current is { } current)
+    {
+        <dl>
+            <dt>@T["environment.revision"]</dt>
+            <dd>
+                @ConsoleFormat.Number(current.Revision)
+                @if (current.Revision > 0)
+                {
+                    <a href="@ResultsLink(current.Revision)">@T["deployment.results"]</a>
+                }
+            </dd>
+            @if (current.AccessUrl is { } accessUrl)
+            {
+                <dt>@T["environment.access_url"]</dt>
+                <dd><code>@accessUrl</code></dd>
+            }
+        </dl>
+        @if (current.Proxies.Count == 0)
+        {
+            <p>@T["deployment.empty"]</p>
+        }
+        else
+        {
+            <table>
+                <caption>@T["deployment.proxies"]</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">@T["proxy.id"]</th>
+                        <th scope="col">@T["proxy.name"]</th>
+                        <th scope="col">@T["proxy.base_path"]</th>
+                        <th scope="col">@T["deployment.url"]</th>
+                        <th scope="col">@T["deployment.version"]</th>
+                        <th scope="col">@T["deployment.deployed_at"]</th>
+                        <th scope="col">@T["deployment.deployed_by"]</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var proxy in current.Proxies)
+                    {
+                        <tr>
+                            <td><code>@proxy.Id</code></td>
+                            <td>@proxy.Name</td>
+                            <td><code>@proxy.BasePath</code></td>
+                            <td>
+                                @if (proxy.Url is { } url)
+                                {
+                                    <code>@url</code>
+                                }
+                            </td>
+                            <td>@ConsoleFormat.Number(proxy.ProxyVersion)</td>
+                            <td>@ConsoleFormat.Time(proxy.DeployedAt)</td>
+                            <td>@proxy.DeployedBy</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+    <section>
+        <h2>@T["deployment.form"]</h2>
+        @if (Message is not null)
+        {
+            <p class="message" role="alert">@Message</p>
+        }
+        @if (Failure is not null)
+        {
+            <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+        }
+        @if (RevisionChanged is { } revision)
+        {
+            <section role="alert">
+                <p>@T["deployment.conflict.revision"] <strong>@ConsoleFormat.Number(revision)</strong></p>
+                <p>@T["deployment.conflict.resubmit"]</p>
+            </section>
+        }
+        @if (DraftChanged is { } draft)
+        {
+            <section role="alert">
+                <p>@T["deployment.conflict.version"] <code>@draft.ProxyId</code> <strong>@draft.Version</strong></p>
+                <p>@T["deployment.conflict.resubmit"]</p>
+            </section>
+        }
+        @if (Validated is { } validated)
+        {
+            <section role="status">
+                <h3>@T["deployment.dry_run_ok"]</h3>
+                @if (validated.Proxies.Count == 0)
+                {
+                    <p>@T["deployment.empty"]</p>
+                }
+                else
+                {
+                    <p>@T["deployment.dry_run_proxies"]</p>
+                    <ul>
+                        @foreach (var id in validated.Proxies)
+                        {
+                            <li><code>@id</code></li>
+                        }
+                    </ul>
+                }
+            </section>
+        }
+        <form method="post" @formname="@DeploymentForm" @onsubmit="SubmitAsync">
+            <AntiforgeryToken />
+            <input type="hidden" name="expected_revision" value="@ExpectedRevision" />
+            @foreach (var (id, version) in Versions)
+            {
+                <input type="hidden" name="@VersionField(id)" value="@version" />
+            }
+            <p>
+                <label for="deployment-action">@T["deployment.action"]</label>
+                <select id="deployment-action" name="action">
+                    @foreach (var action in DeploymentActions.All)
+                    {
+                        <option value="@action" selected="@IsAction(action)">@ActionLabel(T, action)</option>
+                    }
+                </select>
+            </p>
+            <p>
+                <label for="deployment-proxy">@T["deployment.proxy"]</label>
+                <select id="deployment-proxy" name="proxy_id">
+                    <option value="">@T["deployment.proxy_none"]</option>
+                    @foreach (var id in Versions.Keys)
+                    {
+                        <option value="@id" selected="@IsProxy(id)">@id</option>
+                    }
+                </select>
+            </p>
+            <p>
+                <label for="deployment-target">@T["deployment.target_revision"]</label>
+                <input id="deployment-target" name="target_revision" type="number" min="1" value="@TargetRevision" />
+            </p>
+            <p>
+                <label for="deployment-description">@T["deployment.description"]</label>
+                <input id="deployment-description" name="description" type="text" maxlength="500"
+                       value="@Description" />
+            </p>
+            <p>
+                <input id="deployment-keep" name="keep" type="checkbox" value="true" checked="@Keep" />
+                <label for="deployment-keep">@T["deployment.keep"]</label>
+            </p>
+            <p>
+                <input id="deployment-dry-run" name="dry_run" type="checkbox" value="true" checked="@DryRun" />
+                <label for="deployment-dry-run">@T["deployment.dry_run"]</label>
+            </p>
+            <p><button type="submit">@T["deployment.submit"]</button></p>
+        </form>
+    </section>
+}

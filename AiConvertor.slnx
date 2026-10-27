@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AiConvertor.Agent/AiConvertor.Agent.csproj" />
+    <Project Path="src/AiConvertor.Analytics/AiConvertor.Analytics.csproj" />
+    <Project Path="src/AiConvertor.Api.Contracts/AiConvertor.Api.Contracts.csproj" />
+    <Project Path="src/AiConvertor.Console/AiConvertor.Console.csproj" />
+    <Project Path="src/AiConvertor.ControlPlane/AiConvertor.ControlPlane.csproj" />
+    <Project Path="src/AiConvertor.Core/AiConvertor.Core.csproj" />
+    <Project Path="src/AiConvertor.Gateway/AiConvertor.Gateway.csproj" />
+    <Project Path="src/AiConvertor.Host/AiConvertor.Host.csproj" />
+    <Project Path="src/AiConvertor.Identity/AiConvertor.Identity.csproj" />
+    <Project Path="src/AiConvertor.Policies/AiConvertor.Policies.csproj" />
+    <Project Path="src/AiConvertor.Spi/AiConvertor.Spi.csproj" />
+    <Project Path="src/AiConvertor.Storage/AiConvertor.Storage.csproj" />
+  </Folder>
+</Solution>

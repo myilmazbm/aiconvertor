@@ -1,0 +1,15 @@
+<Project>
+  <!-- Tüm projeler için ortak ayarlar. Değiştirmek bir mimari karardır. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Authors>AiConvertor</Authors>
+    <Product>AiConvertor</Product>
+  </PropertyGroup>
+</Project>

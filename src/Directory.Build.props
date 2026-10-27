@@ -1,0 +1,23 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+  <!--
+    Bütün üretim projelerinin ek ayarları (K-038).
+    (e) Tek dosya çözümleyicisi tek dosya yayınında çalışmayan API'leri (ör. Assembly.Location) derlemede bulur; uyarılar
+    hata olduğu için IL3000 ailesi normal kapıda derlemeyi durdurur. Ayar her geri yüklemeye SDK'nın örtük
+    Microsoft.NET.ILLink.Tasks paketini ekler (K-009 eki "SDK örtük paketleri").
+    (a) PDB her modülün derlemesine gömülür: yayın modülleri RID'siz derler ve ayrı .pdb dosyaları tek dosyanın yanına
+    kopyalanırdı. Gömülü PDB ile yığın izlerindeki satır bilgisi tek dosyada da kalır.
+  -->
+  <PropertyGroup>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+  <!--
+    Yayında yol eşlemesi (K-038 eki): yayın komutu -p:AiConvertorRelease=true geçer (README → Yayın). Repo
+    kökü /_/ olur; gömülü PDB ve yığın izleri derleme makinesinin yolunu taşımaz. Geliştirme derlemesi ve testler
+    etkilenmez. Kök Directory.Build.props değişmez: ihtiyaç yalnız yol eşlemesidir.
+  -->
+  <PropertyGroup Condition="'$(AiConvertorRelease)' == 'true'">
+    <PathMap>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))=/_/</PathMap>
+  </PropertyGroup>
+</Project>

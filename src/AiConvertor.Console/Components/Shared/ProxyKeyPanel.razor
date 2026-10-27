@@ -1,0 +1,60 @@
+@using Microsoft.AspNetCore.Components.Forms
+<section>
+    <h3>@T["proxy_key.title"] <code>@Environment</code></h3>
+    @if (Message is not null)
+    {
+        <p class="message" role="alert">@Message</p>
+    }
+    @if (Failure is not null)
+    {
+        <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+    }
+    @if (Key is { } key)
+    {
+        <dl>
+            <dt>@T["proxy_key.client_id"]</dt>
+            <dd><code>@key.ClientId</code></dd>
+            <dt>@T["proxy_key.created_at"]</dt>
+            <dd>@ConsoleFormat.Time(key.CreatedAt)</dd>
+            @if (key.RotatedAt is { } rotatedAt)
+            {
+                <dt>@T["proxy_key.rotated_at"]</dt>
+                <dd>@ConsoleFormat.Time(rotatedAt)</dd>
+            }
+        </dl>
+    }
+    else if (Missing)
+    {
+        <p>@T["proxy_key.none"]</p>
+    }
+    @if (Secret is not null)
+    {
+        <section role="alert">
+            <h4>@T["proxy_key.secret"]</h4>
+            <p><code>@Secret</code></p>
+            <p>@T["proxy_key.secret_once"]</p>
+            <p>@T["proxy_key.redeploy"]</p>
+        </section>
+    }
+    @if (CreateVisible)
+    {
+        <form method="post" @formname="@CreateForm" @onsubmit="CreateAsync">
+            <AntiforgeryToken />
+            <input type="hidden" name="environment" value="@Environment" />
+            <p><button type="submit">@T["proxy_key.create"]</button></p>
+        </form>
+    }
+    @if (RotateVisible)
+    {
+        <form method="post" @formname="@RotateForm" @onsubmit="RotateAsync">
+            <AntiforgeryToken />
+            <input type="hidden" name="client_id" value="@Key?.ClientId" />
+            <p>@T["proxy_key.rotate_hint"]</p>
+            <p>
+                <input id="proxy-key-confirm" name="confirm" type="checkbox" value="true" />
+                <label for="proxy-key-confirm">@T["proxy_key.rotate_confirm"]</label>
+            </p>
+            <p><button type="submit">@T["proxy_key.rotate"]</button></p>
+        </form>
+    }
+</section>

@@ -1,0 +1,61 @@
+@page "/console/environments/{EnvironmentName}/revisions/{Revision:long}"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["results.title"]</PageTitle>
+<h1>@T["results.title"] <code>@EnvironmentName</code></h1>
+@if (Valid)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    @if (Failure is not null)
+    {
+        <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+    }
+    @if (Results is { } results)
+    {
+        <dl>
+            <dt>@T["results.revision"]</dt>
+            <dd>@ConsoleFormat.Number(results.Revision)</dd>
+            <dt>@T["results.status"]</dt>
+            <dd><strong>@Label(T, StatusPrefix, results.Status)</strong></dd>
+        </dl>
+        <p>@T["results.body"]</p>
+        @if (Pending)
+        {
+            <RefreshMeta Max="RefreshLimit" Target="@SelfPath" />
+        }
+        @if (results.Workers.Count == 0)
+        {
+            <p>@T["results.empty"]</p>
+        }
+        else
+        {
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">@T["results.worker_id"]</th>
+                        <th scope="col">@T["results.name"]</th>
+                        <th scope="col">@T["results.address"]</th>
+                        <th scope="col">@T["results.result"]</th>
+                        <th scope="col">@T["results.code"]</th>
+                        <th scope="col">@T["results.reported_at"]</th>
+                        <th scope="col">@T["results.duration"]</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var worker in results.Workers)
+                    {
+                        <tr>
+                            <td><code>@worker.WorkerId</code></td>
+                            <td>@worker.Name</td>
+                            <td>@worker.Address</td>
+                            <td>@Label(T, ResultPrefix, worker.Result)</td>
+                            <td>@worker.Code</td>
+                            <td>@Time(worker.ReportedAt)</td>
+                            <td>@Number(worker.DurationMs)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+}

@@ -1,0 +1,8 @@
+@page "/console/proxies/new"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["proxies.new"]</PageTitle>
+<h1>@T["proxies.new"]</h1>
+<p>@T["proxies.new_body"]</p>
+<JsonEditor Path="/v1/proxies" Title="@T["proxy.definition"]" Mode="JsonEditorMode.Create" InitialText="@Draft"
+            CreatedTarget="/console/proxies/{0}" />

@@ -1,0 +1,93 @@
+@using Microsoft.AspNetCore.Components.Forms
+@if (Message is not null)
+{
+    <p class="message" role="alert">@Message</p>
+}
+@if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}
+@if (Items is { Count: 0 })
+{
+    <p>@T["variables.empty"]</p>
+}
+else if (Items is { } items)
+{
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">@T["variables.name"]</th>
+                <th scope="col">@T["variables.secret"]</th>
+                <th scope="col">@T["variables.value"]</th>
+                <th scope="col">@T["variables.action"]</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var item in items)
+            {
+                <tr>
+                    <td><code>@item.Name</code></td>
+                    <td>@(item.Secret ? T["common.yes"] : T["common.no"])</td>
+                    <td><code>@Shown(item)</code></td>
+                    <td><a href="@EditLink(item.Name)">@T["variables.edit"]</a></td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+@if (Conflicted)
+{
+    <section role="alert">
+        <h2>@T["variables.conflict.title"]</h2>
+        <p>@T["variables.conflict.body"]</p>
+        @if (Current is { } current)
+        {
+            <dl>
+                <dt>@T["variables.value"]</dt>
+                <dd><code>@Shown(current)</code></dd>
+                <dt>@T["variables.etag"]</dt>
+                <dd><code>@current.Etag</code></dd>
+            </dl>
+        }
+        else
+        {
+            <p>@T["variables.conflict.deleted"]</p>
+        }
+    </section>
+}
+<h2>@T["variables.write"]</h2>
+<form method="post" @formname="@WriteForm" @onsubmit="WriteAsync">
+    <AntiforgeryToken />
+    <input type="hidden" name="etag" value="@EditETag" />
+    <input type="hidden" name="etag_for" value="@EditName" />
+    <p>
+        <label for="variable-name">@T["variables.name"]</label>
+        <input id="variable-name" name="name" type="text" value="@EditName" />
+    </p>
+    <p>
+        <label for="variable-value">@T["variables.value"]</label>
+        <textarea id="variable-value" name="value" rows="4" cols="80" spellcheck="false">@EditValue</textarea>
+    </p>
+    @if (EditSecret)
+    {
+        <p>@T["variables.secret_hint"]</p>
+    }
+    <p>
+        <input id="variable-secret" name="secret" type="checkbox" value="true" checked="@EditSecret" />
+        <label for="variable-secret">@T["variables.secret"]</label>
+    </p>
+    <p><button type="submit">@T["common.save"]</button></p>
+</form>
+@if (DeleteVisible)
+{
+    <form method="post" @formname="@DeleteForm" @onsubmit="DeleteAsync">
+        <AntiforgeryToken />
+        <input type="hidden" name="name" value="@EditName" />
+        <input type="hidden" name="etag" value="@EditETag" />
+        <p>
+            <input id="variable-delete-confirm" name="confirm" type="checkbox" value="true" />
+            <label for="variable-delete-confirm">@T["common.delete_confirm"]</label>
+        </p>
+        <p><button type="submit">@T["common.delete"]</button></p>
+    </form>
+}

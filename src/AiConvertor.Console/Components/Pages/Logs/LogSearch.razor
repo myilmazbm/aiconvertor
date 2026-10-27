@@ -1,0 +1,102 @@
+@page "/console/environments/{EnvironmentName}/logs"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["logs.title"]</PageTitle>
+<h1>@T["logs.title"] <code>@EnvironmentName</code></h1>
+@if (Valid)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    <p>@T["logs.body"]</p>
+    <TracingPanel EnvironmentName="@EnvironmentName" Proxies="@ProxyIds" />
+    @if (ProxyFailure is not null)
+    {
+        <ProblemView Status="ProxyFailure.Status" Problem="ProxyFailure.Problem" />
+    }
+    <section>
+        <h2>@T["logs.search_title"]</h2>
+        <p>@T["logs.search_hint"]</p>
+        <form method="get" action="@SelfPath">
+            @foreach (var field in Fields)
+            {
+                <p>
+                    <label for="@field.Id">@field.Label</label>
+                    <input id="@field.Id" name="@field.Name" type="@field.Type" value="@Value(field.Name)"
+                           aria-describedby="@ErrorId(field)" />
+                    @if (FieldErrors.TryGetValue(field.Name, out var error))
+                    {
+                        <span id="@ErrorId(field)" class="message" role="alert">@error</span>
+                    }
+                </p>
+            }
+            <p><button type="submit">@T["logs.search"]</button></p>
+        </form>
+    </section>
+    @if (Busy)
+    {
+        <p class="message" role="alert">@T["logs.busy"]</p>
+        @if (RetryAfter is not null)
+        {
+            <p class="message">@T["logs.retry_after"] <strong>@RetryAfter</strong></p>
+        }
+    }
+    @if (TimedOut)
+    {
+        <p class="message" role="alert">@T["logs.timeout"]</p>
+    }
+    @if (Failure is not null)
+    {
+        <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+    }
+    @if (Items is { Count: 0 })
+    {
+        <p>@T["logs.empty"]</p>
+    }
+    else if (Items is { } items)
+    {
+        <table>
+            <caption>@T["logs.results"]</caption>
+            <thead>
+                <tr>
+                    <th scope="col">@T["logs.at"]</th>
+                    <th scope="col">@T["logs.method"]</th>
+                    <th scope="col">@T["logs.path"]</th>
+                    <th scope="col">@T["logs.status"]</th>
+                    <th scope="col">@T["logs.duration"]</th>
+                    <th scope="col">@T["logs.proxy_id"]</th>
+                    <th scope="col">@T["logs.consumer_id"]</th>
+                    <th scope="col">@T["logs.trace"]</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var item in items)
+                {
+                    <tr>
+                        <td>@ConsoleFormat.Time(item.At)</td>
+                        <td>@item.Method</td>
+                        <td>@item.Path</td>
+                        <td>@ConsoleFormat.Number(item.Status)</td>
+                        <td>@ConsoleFormat.Number(item.DurationMs)</td>
+                        <td>@item.ProxyId</td>
+                        <td>@item.ConsumerId</td>
+                        <td><a href="@TraceLink(item.TraceId)"><code>@item.TraceId</code></a></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    @if (NewestLink is not null || OlderLink is not null)
+    {
+        <nav aria-label="@T["logs.pages"]">
+            <ul>
+                @if (NewestLink is not null)
+                {
+                    <li><a href="@NewestLink">@T["logs.newest"]</a></li>
+                }
+                @if (OlderLink is not null)
+                {
+                    <li><a href="@OlderLink">@T["logs.older"]</a></li>
+                }
+            </ul>
+        </nav>
+    }
+}

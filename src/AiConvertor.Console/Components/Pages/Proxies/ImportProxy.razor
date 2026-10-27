@@ -1,0 +1,49 @@
+@page "/console/proxies/import"
+@inherits ConsolePage
+@using Microsoft.AspNetCore.Components.Forms
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["import.title"]</PageTitle>
+<h1>@T["import.title"]</h1>
+<p>@T["import.body"]</p>
+@if (Message is not null)
+{
+    <p class="message" role="alert">@Message</p>
+}
+@if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}
+<form method="post" enctype="multipart/form-data" @formname="@FormName" @onsubmit="ImportAsync">
+    <AntiforgeryToken />
+    <p>
+        <label for="import-proxy-id">@T["import.proxy_id"]</label>
+        <input id="import-proxy-id" name="proxy_id" type="text" required value="@ProxyId" />
+    </p>
+    <p>
+        <label for="import-name">@T["import.name"]</label>
+        <input id="import-name" name="name" type="text" value="@Name" />
+    </p>
+    <p>
+        <label for="import-base-path">@T["import.base_path"]</label>
+        <input id="import-base-path" name="base_path" type="text" value="@BasePath" />
+    </p>
+    <p>
+        <label for="import-targets">@T["import.targets"]</label>
+        <textarea id="import-targets" name="targets" rows="3" cols="80" spellcheck="false">@Targets</textarea>
+    </p>
+    <h2>@T["import.source"]</h2>
+    <p>@T["import.source_hint"]</p>
+    <p>
+        <label for="import-url">@T["import.url"]</label>
+        <input id="import-url" name="url" type="url" value="@Url" />
+    </p>
+    <p>
+        <label for="import-content">@T["import.content"]</label>
+        <textarea id="import-content" name="content" rows="16" cols="100" spellcheck="false">@Content</textarea>
+    </p>
+    <p>
+        <label for="import-file">@T["import.file"]</label>
+        <input id="import-file" name="file" type="file" accept=".json,.yaml,.yml" />
+    </p>
+    <p><button type="submit">@T["import.submit"]</button></p>
+</form>

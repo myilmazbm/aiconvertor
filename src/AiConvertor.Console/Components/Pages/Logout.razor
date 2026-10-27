@@ -1,0 +1,15 @@
+@page "/console/logout"
+@inherits ConsolePage
+@using Microsoft.AspNetCore.Components.Forms
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["logout.title"]</PageTitle>
+<h1>@T["logout.title"]</h1>
+@if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}
+<p>@T["logout.body"]</p>
+<form method="post" @formname="@FormName" @onsubmit="LogoutAsync">
+    <AntiforgeryToken />
+    <p><button type="submit">@T["logout.submit"]</button></p>
+</form>

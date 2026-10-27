@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.OpenApi" />
+    <PackageReference Include="Microsoft.OpenApi.YamlReader" />
+    <PackageReference Include="SharpYaml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AiConvertor.Core/AiConvertor.Core.csproj" />
+    <ProjectReference Include="../AiConvertor.Storage/AiConvertor.Storage.csproj" />
+    <ProjectReference Include="../AiConvertor.Identity/AiConvertor.Identity.csproj" />
+    <ProjectReference Include="../AiConvertor.Analytics/AiConvertor.Analytics.csproj" />
+    <ProjectReference Include="../AiConvertor.Api.Contracts/AiConvertor.Api.Contracts.csproj" />
+    <ProjectReference Include="../AiConvertor.Spi/AiConvertor.Spi.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AiConvertor.ControlPlane.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Eklenti sözleşmeleri (MR-10): politika, log hedefi, konektör, kimlik kaynağı, sayaç deposu.
+       Yalnız Core + ASP.NET Core paylaşılan çerçevesi; YARP ve Gateway iç tipleri buraya sızmaz. -->
+  <PropertyGroup>
+    <!-- Major.Minor daima SpiVersion ile aynıdır (K-017); 1.x yükleyicisi eklentinin derlendiği SPI sürümünü buradan okur. -->
+    <AssemblyVersion>1.5.0.0</AssemblyVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AiConvertor.Core/AiConvertor.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AiConvertor.Spi.Tests" />
+  </ItemGroup>
+
+</Project>

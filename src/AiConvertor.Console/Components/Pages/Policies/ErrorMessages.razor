@@ -1,0 +1,15 @@
+@page "/console/error-messages"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["error_messages.title"]</PageTitle>
+<h1>@T["error_messages.title"]</h1>
+<p>@T["error_messages.body"]</p>
+@if (Loading || Setting is not null)
+{
+    <JsonEditor Path="@ResourcePath" Title="@T["error_messages.definition"]" Mode="JsonEditorMode.Update"
+                InitialText="@(Setting?.Body ?? "")" ETag="@Setting?.ETag" />
+}
+else if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}

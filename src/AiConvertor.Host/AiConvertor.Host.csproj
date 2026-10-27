@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <AssemblyName>aiconvertor</AssemblyName>
+    <RootNamespace>AiConvertor.Host</RootNamespace>
+    <!-- Ürün sürümü; sürüm seçeneği bunu (AssemblyInformationalVersion) yazar (K-038 (d)). -->
+    <Version>0.9.0</Version>
+    <!-- K-038 (b): IIS web.config'i ve statik web varlığı üretilmez; konsol varlıkları gömülü kaynaktır (K-037 (e)). -->
+    <IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+  </PropertyGroup>
+
+  <!--
+    K-038 (a): RID verilince (dotnet publish -r <rid>; README → Yayın) kendi kendine yeten tek dosya. Yerel
+    kütüphaneler ikiliye gömülür, PDB ikilinin içindedir. Kırpma, ReadyToRun ve Native AOT yoktur. RID'siz derleme ve
+    testler bu ayarlardan etkilenmez.
+  -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Windows Hizmeti yaşam döngüsü ve olay günlüğü sağlayıcısı (K-009 eki; yalnız Host). -->
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AiConvertor.Core/AiConvertor.Core.csproj" />
+    <ProjectReference Include="../AiConvertor.Spi/AiConvertor.Spi.csproj" />
+    <ProjectReference Include="../AiConvertor.Agent/AiConvertor.Agent.csproj" />
+    <ProjectReference Include="../AiConvertor.Api.Contracts/AiConvertor.Api.Contracts.csproj" />
+    <ProjectReference Include="../AiConvertor.Storage/AiConvertor.Storage.csproj" />
+    <ProjectReference Include="../AiConvertor.Identity/AiConvertor.Identity.csproj" />
+    <ProjectReference Include="../AiConvertor.Gateway/AiConvertor.Gateway.csproj" />
+    <ProjectReference Include="../AiConvertor.Policies/AiConvertor.Policies.csproj" />
+    <ProjectReference Include="../AiConvertor.Analytics/AiConvertor.Analytics.csproj" />
+    <ProjectReference Include="../AiConvertor.ControlPlane/AiConvertor.ControlPlane.csproj" />
+    <ProjectReference Include="../AiConvertor.Console/AiConvertor.Console.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AiConvertor.Host.Tests" />
+  </ItemGroup>
+
+</Project>

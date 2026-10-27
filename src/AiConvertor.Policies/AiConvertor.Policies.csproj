@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AiConvertor.Core/AiConvertor.Core.csproj" />
+    <ProjectReference Include="../AiConvertor.Spi/AiConvertor.Spi.csproj" />
+    <ProjectReference Include="../AiConvertor.Identity/AiConvertor.Identity.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AiConvertor.Policies.Tests" />
+  </ItemGroup>
+
+</Project>

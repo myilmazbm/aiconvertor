@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../AiConvertor.Core/AiConvertor.Core.csproj" />
+  </ItemGroup>
+
+  <!-- K-009: JWS ve JWKS işlemleri elle yazılmaz. Paketin ad alanı Identity dışında kullanılmaz (IdentityModelUsageTests). -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AiConvertor.Identity.Tests" />
+  </ItemGroup>
+
+</Project>

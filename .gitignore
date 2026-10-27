@@ -1,0 +1,16 @@
+## Derleme çıktıları
+bin/
+obj/
+/artifacts/
+*.user
+*.suo
+.vs/
+.vscode/
+.idea/
+
+## Çalışma anı verileri (yerel SQLite, snapshot, anahtar dosyaları) — yalnız kök veri klasörleri.
+## Kaynak koddaki "Data/" gibi klasörler dışlanmaz.
+/data/
+/src/AiConvertor.Host/data/
+/data/**/*.key
+/data/**/*.pfx

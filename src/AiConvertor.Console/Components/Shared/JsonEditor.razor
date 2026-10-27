@@ -1,0 +1,45 @@
+@using Microsoft.AspNetCore.Components.Forms
+<section>
+    <h2>@Title</h2>
+    @if (Message is not null)
+    {
+        <p class="message" role="alert">@Message</p>
+    }
+    @if (Failure is not null)
+    {
+        <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+    }
+    @if (Conflict is not null)
+    {
+        <section role="alert">
+            <h3>@T["editor.conflict.title"]</h3>
+            <p>@T["editor.conflict.body"]</p>
+            <h4>@T["editor.conflict.current"]</h4>
+            <pre><code>@Conflict</code></pre>
+        </section>
+    }
+    <form method="post" @formname="@SaveForm" @onsubmit="SaveAsync">
+        <AntiforgeryToken />
+        @if (Mode == JsonEditorMode.Update)
+        {
+            <input type="hidden" name="etag" value="@CurrentETag" />
+        }
+        <p>
+            <label for="json-editor-text">@T["editor.text"]</label>
+            <textarea id="json-editor-text" name="text" rows="24" cols="100" spellcheck="false">@Text</textarea>
+        </p>
+        <p><button type="submit">@(Mode == JsonEditorMode.Create ? T["editor.create"] : T["common.save"])</button></p>
+    </form>
+    @if (Mode == JsonEditorMode.Update && DeleteTarget is not null)
+    {
+        <form method="post" @formname="@DeleteForm" @onsubmit="DeleteAsync">
+            <AntiforgeryToken />
+            <input type="hidden" name="etag" value="@CurrentETag" />
+            <p>
+                <input id="json-editor-confirm" name="confirm" type="checkbox" value="true" />
+                <label for="json-editor-confirm">@T["common.delete_confirm"]</label>
+            </p>
+            <p><button type="submit">@T["common.delete"]</button></p>
+        </form>
+    }
+</section>

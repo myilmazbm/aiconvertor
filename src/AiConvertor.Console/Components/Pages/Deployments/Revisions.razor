@@ -1,0 +1,94 @@
+@page "/console/environments/{EnvironmentName}/revisions"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+@using Microsoft.AspNetCore.Components.Forms
+<PageTitle>@T["revisions.title"]</PageTitle>
+<h1>@T["revisions.title"] <code>@EnvironmentName</code></h1>
+@if (Valid)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    <p>@T["revisions.body"]</p>
+    @if (Message is not null)
+    {
+        <p class="message" role="alert">@Message</p>
+    }
+    @if (Failure is not null)
+    {
+        <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+    }
+    @if (Items is { Count: 0 })
+    {
+        <p>@T["revisions.empty"]</p>
+    }
+    <form method="post" @formname="@ActionForm" @onsubmit="SubmitAsync">
+        <AntiforgeryToken />
+        @if (Items is { Count: > 0 } items)
+        {
+            <p>@T["revisions.delete_hint"]</p>
+            <p>
+                <input id="revision-delete-confirm" name="confirm" type="checkbox" value="true" />
+                <label for="revision-delete-confirm">@T["revisions.delete_confirm"]</label>
+            </p>
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">@T["revisions.revision"]</th>
+                        <th scope="col">@T["revisions.action"]</th>
+                        <th scope="col">@T["revisions.proxy"]</th>
+                        <th scope="col">@T["revisions.source"]</th>
+                        <th scope="col">@T["revisions.description"]</th>
+                        <th scope="col">@T["revisions.keep"]</th>
+                        <th scope="col">@T["revisions.created_at"]</th>
+                        <th scope="col">@T["revisions.actor"]</th>
+                        <th scope="col">@T["revisions.operations"]</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in items)
+                    {
+                        var number = ConsoleFormat.Number(item.Revision);
+                        <tr>
+                            <td><a href="@ResultsLink(number)">@number</a></td>
+                            <td>@Deployment.ActionLabel(T, item.Action)</td>
+                            <td>@item.ProxyId</td>
+                            <td>@Number(item.SourceRevision)</td>
+                            <td>@item.Description</td>
+                            <td>
+                                @if (item.Keep)
+                                {
+                                    <strong>@T["revisions.kept"]</strong>
+                                    <button type="submit" name="unkeep" value="@number">@T["revisions.keep_clear"]</button>
+                                }
+                                else
+                                {
+                                    <button type="submit" name="keep" value="@number">@T["revisions.keep_set"]</button>
+                                }
+                            </td>
+                            <td>@ConsoleFormat.Time(item.CreatedAt)</td>
+                            <td>@item.Actor</td>
+                            <td>
+                                <a href="@RollbackLink(number)">@T["revisions.rollback"]</a>
+                                <button type="submit" name="delete" value="@number">@T["common.delete"]</button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </form>
+    @if (Before is not null || Items is { Count: PageSize })
+    {
+        <nav aria-label="@T["revisions.pages"]">
+            <ul>
+                @if (Before is not null)
+                {
+                    <li><a href="@SelfPath">@T["revisions.newest"]</a></li>
+                }
+                @if (Items is { Count: PageSize } page)
+                {
+                    <li><a href="@OlderLink(page[^1].Revision)">@T["revisions.older"]</a></li>
+                }
+            </ul>
+        </nav>
+    }
+}

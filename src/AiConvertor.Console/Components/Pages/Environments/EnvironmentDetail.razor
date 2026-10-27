@@ -1,0 +1,16 @@
+@page "/console/environments/{EnvironmentName}"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["environment.title"]</PageTitle>
+<h1>@T["environment.title"] <code>@EnvironmentName</code></h1>
+@if (Loading || Definition is not null)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    <JsonEditor Path="@ResourcePath" Title="@T["environment.definition"]" Mode="JsonEditorMode.Update"
+                InitialText="@(Definition?.Body ?? "")" ETag="@Definition?.ETag" DeleteTarget="/console" />
+}
+else if (Failure is not null)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}

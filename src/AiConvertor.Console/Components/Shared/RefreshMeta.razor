@@ -1,0 +1,11 @@
+@if (Content is { } content)
+{
+    <HeadContent>
+        <meta http-equiv="refresh" content="@content" />
+    </HeadContent>
+    <p class="message" role="status">@T["refresh.auto"]</p>
+}
+else
+{
+    <p class="message" role="status">@T["refresh.manual"] <a href="@Target">@T["refresh.restart"]</a></p>
+}

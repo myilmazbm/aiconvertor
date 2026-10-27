@@ -1,0 +1,50 @@
+@using Microsoft.AspNetCore.Components.Forms
+<section>
+    <h2>@T["tracing.title"]</h2>
+    <p>@T["tracing.body"]</p>
+    @if (Failure is not null)
+    {
+        <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+    }
+    @if (Status is { } status)
+    {
+        <p role="status"><strong>@(status.Active ? T["tracing.active"] : T["tracing.inactive"])</strong></p>
+        @if (status.Until is { } until)
+        {
+            <dl>
+                <dt>@T["tracing.proxy"]</dt>
+                <dd>@(status.ProxyId ?? T["tracing.all_proxies"])</dd>
+                @if (status.StartedAt is { } startedAt)
+                {
+                    <dt>@T["tracing.started_at"]</dt>
+                    <dd>@ConsoleFormat.Time(startedAt)</dd>
+                }
+                <dt>@T["tracing.until"]</dt>
+                <dd>@ConsoleFormat.Time(until)</dd>
+                @if (status.StartedBy is { } startedBy)
+                {
+                    <dt>@T["tracing.started_by"]</dt>
+                    <dd>@startedBy</dd>
+                }
+            </dl>
+        }
+    }
+    <form method="post" @formname="@StartForm" @onsubmit="StartAsync">
+        <AntiforgeryToken />
+        <p>
+            <label for="tracing-proxy">@T["tracing.proxy"]</label>
+            <select id="tracing-proxy" name="proxy_id">
+                <option value="">@T["tracing.all_proxies"]</option>
+                @foreach (var id in Proxies)
+                {
+                    <option value="@id" selected="@IsSelected(id)">@id</option>
+                }
+            </select>
+        </p>
+        <p><button type="submit">@T["tracing.start"]</button></p>
+    </form>
+    <form method="post" @formname="@StopForm" @onsubmit="StopAsync">
+        <AntiforgeryToken />
+        <p><button type="submit">@T["tracing.stop"]</button></p>
+    </form>
+</section>

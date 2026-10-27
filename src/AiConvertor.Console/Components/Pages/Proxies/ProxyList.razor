@@ -1,0 +1,44 @@
+@page "/console/proxies"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["proxies.title"]</PageTitle>
+<h1>@T["proxies.title"]</h1>
+<p>@T["proxies.body"]</p>
+<ul>
+    <li><a href="/console/proxies/new">@T["proxies.new"]</a></li>
+    <li><a href="/console/proxies/import">@T["proxies.import"]</a></li>
+</ul>
+@if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}
+@if (Proxies is { Count: 0 })
+{
+    <p>@T["proxies.empty"]</p>
+}
+else if (Proxies is { } proxies)
+{
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">@T["proxy.id"]</th>
+                <th scope="col">@T["proxy.name"]</th>
+                <th scope="col">@T["proxy.type"]</th>
+                <th scope="col">@T["proxy.base_path"]</th>
+                <th scope="col">@T["proxy.deployments"]</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var proxy in proxies)
+            {
+                <tr>
+                    <td><a href="@Link(proxy.Id)">@proxy.Id</a></td>
+                    <td>@proxy.Name</td>
+                    <td>@proxy.Type</td>
+                    <td><code>@proxy.BasePath</code></td>
+                    <td>@Deployments(proxy)</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}

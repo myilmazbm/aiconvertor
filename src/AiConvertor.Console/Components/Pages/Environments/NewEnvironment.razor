@@ -1,0 +1,33 @@
+@page "/console/environments/new"
+@inherits ConsolePage
+@using Microsoft.AspNetCore.Components.Forms
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["environment.new"]</PageTitle>
+<h1>@T["environment.new"]</h1>
+@if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}
+<form method="post" @formname="@FormName" @onsubmit="CreateAsync">
+    <AntiforgeryToken />
+    <p>
+        <label for="environment-name">@T["environment.name"]</label>
+        <input id="environment-name" name="name" type="text" value="@Name" />
+    </p>
+    <p>
+        <label for="environment-type">@T["environment.type"]</label>
+        <select id="environment-type" name="type">
+            <option value="@TypeTest" selected="@(EnvironmentType == TypeTest)">@T["environment.type.test"]</option>
+            <option value="@TypeProduction" selected="@(EnvironmentType == TypeProduction)">@T["environment.type.production"]</option>
+        </select>
+    </p>
+    <p>
+        <label for="environment-protocol">@T["environment.protocol_family"]</label>
+        <select id="environment-protocol" name="protocol_family">
+            <option value="@ProtocolHttp" selected="@(ProtocolFamily == ProtocolHttp)">@T["environment.protocol.http"]</option>
+            <option value="@ProtocolGrpc" selected="@(ProtocolFamily == ProtocolGrpc)">@T["environment.protocol.grpc"]</option>
+            <option value="@ProtocolHttpWs" selected="@(ProtocolFamily == ProtocolHttpWs)">@T["environment.protocol.http_ws"]</option>
+        </select>
+    </p>
+    <p><button type="submit">@T["environment.create"]</button></p>
+</form>

@@ -1,0 +1,39 @@
+<section class="problem" role="alert">
+    <h2>@Title</h2>
+    @if (Problem is { } problem)
+    {
+        <p>@T["problem.code"] <code>@problem.Code</code></p>
+        @if (HasDetail)
+        {
+            <p>@problem.Detail</p>
+        }
+        @if (Errors.Count > 0)
+        {
+            <table>
+                <caption>@T["problem.errors"]</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">@T["problem.path"]</th>
+                        <th scope="col">@T["problem.error_code"]</th>
+                        <th scope="col">@T["problem.message"]</th>
+                        <th scope="col">@T["problem.proxy_id"]</th>
+                        <th scope="col">@T["problem.policy_id"]</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var error in Errors)
+                    {
+                        <tr>
+                            <td><code>@error.Path</code></td>
+                            <td>@error.Code</td>
+                            <td>@error.Message</td>
+                            <td>@error.ProxyId</td>
+                            <td>@error.PolicyId</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        <p>@T["error.correlation"] <code>@problem.CorrelationId</code></p>
+    }
+</section>

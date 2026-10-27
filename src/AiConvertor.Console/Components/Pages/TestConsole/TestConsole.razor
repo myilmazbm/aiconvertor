@@ -1,0 +1,124 @@
+@page "/console/environments/{EnvironmentName}/test"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+@using Microsoft.AspNetCore.Components.Forms
+<PageTitle>@T["test.title"]</PageTitle>
+<h1>@T["test.title"] <code>@EnvironmentName</code></h1>
+@if (Valid)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    <p>@T["test.body"]</p>
+    <p role="note">@T["test.tracing_note"]</p>
+    <TracingPanel EnvironmentName="@EnvironmentName" Proxies="@ProxyIds" Started="@Started" />
+    @if (ProxyFailure is not null)
+    {
+        <ProblemView Status="ProxyFailure.Status" Problem="ProxyFailure.Problem" />
+    }
+    <section>
+        <h2>@T["test.request"]</h2>
+        @if (Message is not null)
+        {
+            <p class="message" role="alert">@Message</p>
+        }
+        @if (Failure is not null)
+        {
+            <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+        }
+        <form method="post" @formname="@RequestForm" @onsubmit="SendAsync">
+            <AntiforgeryToken />
+            <p>
+                <label for="test-method">@T["test.method"]</label>
+                <input id="test-method" name="method" type="text" list="test-methods" maxlength="32" value="@Method" />
+                <datalist id="test-methods">
+                    @foreach (var method in CommonMethods)
+                    {
+                        <option value="@method"></option>
+                    }
+                </datalist>
+            </p>
+            <p>
+                <label for="test-path">@T["test.path"]</label>
+                <input id="test-path" name="path" type="text" maxlength="2048" value="@RequestPath" />
+            </p>
+            <p>
+                <label for="test-headers">@T["test.headers"]</label>
+                <textarea id="test-headers" name="headers" rows="6" cols="80" spellcheck="false">@Headers</textarea>
+            </p>
+            <p>@T["test.headers_hint"]</p>
+            <p>
+                <label for="test-body">@T["test.request_body"]</label>
+                <textarea id="test-body" name="body" rows="10" cols="80" spellcheck="false">@RequestBody</textarea>
+            </p>
+            <p>
+                <input id="test-start-tracing" name="start_tracing" type="checkbox" value="true"
+                       checked="@StartTracing" />
+                <label for="test-start-tracing">@T["test.start_tracing"]</label>
+            </p>
+            <p>
+                <label for="test-tracing-proxy">@T["test.tracing_proxy"]</label>
+                <select id="test-tracing-proxy" name="tracing_proxy_id">
+                    <option value="">@T["tracing.all_proxies"]</option>
+                    @foreach (var id in ProxyIds)
+                    {
+                        <option value="@id" selected="@IsTracingProxy(id)">@id</option>
+                    }
+                </select>
+            </p>
+            <p><button type="submit">@T["test.send"]</button></p>
+        </form>
+    </section>
+    @if (Result is { } result)
+    {
+        <section>
+            <h2>@T["test.result"]</h2>
+            <dl>
+                <dt>@T["test.status"]</dt>
+                <dd><strong>@ConsoleFormat.Number(result.Status)</strong></dd>
+                <dt>@T["test.duration"]</dt>
+                <dd>@ConsoleFormat.Number(result.DurationMs)</dd>
+                <dt>@T["test.url"]</dt>
+                <dd><code>@result.Url</code></dd>
+                <dt>@T["test.trace"]</dt>
+                <dd><a href="@TraceLink(result.TraceId)"><code>@result.TraceId</code></a></dd>
+            </dl>
+            @if (result.Headers.Count > 0)
+            {
+                <table>
+                    <caption>@T["test.response_headers"]</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">@T["test.header_name"]</th>
+                            <th scope="col">@T["test.header_value"]</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var header in result.Headers)
+                        {
+                            <tr>
+                                <td>@header.Name</td>
+                                <td><code>@header.Value</code></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            <h3>@T["test.response_body"]</h3>
+            @if (result.Body is not { } body)
+            {
+                <p>@T["test.no_body"]</p>
+            }
+            else if (IsBinary(result))
+            {
+                <p>@T["test.binary_body"] <strong>@ConsoleFormat.Number(Base64Bytes(body))</strong></p>
+            }
+            else
+            {
+                <pre><code>@body</code></pre>
+            }
+            @if (result.BodyTruncated)
+            {
+                <p class="message">@T["test.truncated"]</p>
+            }
+        </section>
+    }
+}

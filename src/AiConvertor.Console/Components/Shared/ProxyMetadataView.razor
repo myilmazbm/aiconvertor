@@ -1,0 +1,28 @@
+@if (Summary is { } summary)
+{
+    <section>
+        <h2>@T["proxy.metadata"]</h2>
+        <dl>
+            @if (summary.Description is { } description)
+            {
+                <dt>@T["proxy.metadata.description"]</dt>
+                <dd>@description</dd>
+            }
+            @if (summary.Categories.Count > 0)
+            {
+                <dt>@T["proxy.metadata.categories"]</dt>
+                <dd>@string.Join(", ", summary.Categories)</dd>
+            }
+            @if (summary.Usage is { } usage)
+            {
+                <dt>@T["proxy.metadata.usage"]</dt>
+                <dd>@UsageText(usage)</dd>
+            }
+            @if (summary.Sharing is { } sharing)
+            {
+                <dt>@T["proxy.metadata.sharing"]</dt>
+                <dd>@SharingText(sharing)</dd>
+            }
+        </dl>
+    </section>
+}

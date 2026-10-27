@@ -1,0 +1,15 @@
+@page "/console/global-policies"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["global_policies.title"]</PageTitle>
+<h1>@T["global_policies.title"]</h1>
+<p>@T["global_policies.body"]</p>
+@if (Loading || Setting is not null)
+{
+    <JsonEditor Path="@ResourcePath" Title="@T["global_policies.definition"]" Mode="JsonEditorMode.Update"
+                InitialText="@(Setting?.Body ?? "")" ETag="@Setting?.ETag" />
+}
+else if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}

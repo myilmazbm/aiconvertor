@@ -1,0 +1,46 @@
+@page "/console"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["home.title"]</PageTitle>
+<h1>@T["home.title"]</h1>
+<p>@T["home.body"]</p>
+<p><a href="/console/environments/new">@T["environment.new"]</a></p>
+@if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}
+@if (Environments is { Count: 0 })
+{
+    <p>@T["home.empty"]</p>
+}
+else if (Environments is { } environments)
+{
+    <table>
+        <thead>
+            <tr>
+                <th scope="col">@T["environment.name"]</th>
+                <th scope="col">@T["environment.type"]</th>
+                <th scope="col">@T["environment.protocol_family"]</th>
+                <th scope="col">@T["environment.revision"]</th>
+                <th scope="col">@T["environment.access_url"]</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var environment in environments)
+            {
+                <tr>
+                    <td><a href="@Link(environment.Name)">@environment.Name</a></td>
+                    <td>@environment.Type</td>
+                    <td>@environment.ProtocolFamily</td>
+                    <td>@ConsoleFormat.Number(environment.Revision)</td>
+                    <td>
+                        @if (environment.AccessUrl is { } url)
+                        {
+                            <code>@url</code>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}

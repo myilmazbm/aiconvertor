@@ -1,0 +1,46 @@
+@page "/console/proxies/{ProxyId}"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["proxy.title"]</PageTitle>
+<h1>@T["proxy.title"] <code>@ProxyId</code></h1>
+@if (Loading || Definition is not null)
+{
+    <ProxyMetadataView Text="@Definition?.Body" />
+    <JsonEditor Path="@ResourcePath" Title="@T["proxy.definition"]" Mode="JsonEditorMode.Update"
+                InitialText="@(Definition?.Body ?? "")" ETag="@Definition?.ETag" DeleteTarget="/console/proxies" />
+    <section>
+        <h2>@T["proxy_key.heading"]</h2>
+        <p>@T["proxy_key.body"]</p>
+        @if (EnvironmentFailure is not null)
+        {
+            <ProblemView Status="EnvironmentFailure.Status" Problem="EnvironmentFailure.Problem" />
+        }
+        @if (Environments is { Count: 0 })
+        {
+            <p>@T["proxy_key.no_environments"]</p>
+        }
+        else if (Environments is { } environments)
+        {
+            <nav aria-label="@T["proxy_key.environments"]">
+                <ul>
+                    @foreach (var environment in environments)
+                    {
+                        <li><a href="@KeyLink(environment.Name)">@environment.Name</a></li>
+                    }
+                </ul>
+            </nav>
+        }
+        @if (JsonEditor.IsPathSegment(Environment))
+        {
+            <ProxyKeyPanel ProxyId="@ProxyId" Environment="@Environment" />
+        }
+        else
+        {
+            <p>@T["proxy_key.choose"]</p>
+        }
+    </section>
+}
+else if (Failure is not null)
+{
+    <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+}
