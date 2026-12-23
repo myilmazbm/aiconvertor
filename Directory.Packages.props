@@ -6,6 +6,8 @@
   -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- Geçişli paketin sürümü de bu listeden seçilir; güvenlik yaması PackageReference eklemeden sabitlenir. -->
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup Label="Çalışma zamanı">
     <PackageVersion Include="Yarp.ReverseProxy" Version="2.3.0" />
@@ -15,6 +17,8 @@
     <PackageVersion Include="Microsoft.OpenApi.YamlReader" Version="2.12.2" />
     <PackageVersion Include="SharpYaml" Version="2.1.5" />
     <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
+    <!-- Yalnız geçişli (JsonWebTokens → Tokens): CVE-2026-128145 yaması. Hiçbir proje başvurmaz. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <!-- Yalnız Host: Windows Hizmeti barındırması. -->
     <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.12" />
   </ItemGroup>

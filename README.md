@@ -21,7 +21,7 @@ Kaynak kod `src/` altındaki 12 projedir. Hepsi `AiConvertor.slnx` çözümünde
 Yerleşik politika türleri: `api-key`, `basic-auth`, `jwt`, `oauth2-introspection`, `mtls`, `proxy-key`, `ip-filter`, `rate-limit`, `quota`, `concurrency-limit` ve `header-transform`.
 
 ## Gereksinimler
-- **.NET 10 SDK:** en az 10.0.401. `global.json` bu sürümü `rollForward: latestFeature` ile ister; daha yeni bir 10.0 SDK'sı da kullanılır. SDK yalnız derleme ve yayın için gerekir.
+- **.NET 10 SDK:** en az 10.0.405. Daha eski SDK, CVE-2026-128145 açığını taşıyan çalışma zamanını programa gömer. `global.json` bu sürümü `rollForward: latestFeature` ile ister; daha yeni bir 10.0 SDK'sı da kullanılır. SDK yalnız derleme ve yayın için gerekir.
 - **Linux'ta libicu:** Debian/Ubuntu'da `libicu*`, Alpine'de `icu-libs` ve `icu-data-full` paketleri. .NET Linux'ta kültür verisini ICU'dan okur. Paket derleme makinesinde ve ikiliyi çalıştıran makinede gerekir.
 - **Çalışma zamanı:** yayınlanan tek dosya ikili .NET çalışma zamanını içinde taşır. İkiliyi çalıştıran makinede .NET kurulu olması gerekmez.
 
@@ -50,7 +50,7 @@ Yayın `aiconvertor` ikilisini kendi kendine yeten tek dosya olarak üretir. RID
    ```bash
    ./artifacts/yayin/linux-x64/aiconvertor --version
    ```
-   Komut tek satır yazar ve 0 koduyla çıkar. Satır ürün sürümüyle başlar, gömülü .NET sürümünü ve RID'i taşır (ör. `aiconvertor 0.9.0 (.NET 10.0.14; linux-x64)`). Kaynak bir git deposundaysa sürüme `+<commit>` eki gelir.
+   Komut tek satır yazar ve 0 koduyla çıkar. Satır ürün sürümüyle başlar, gömülü .NET sürümünü ve RID'i taşır (ör. `aiconvertor 0.9.0 (.NET 10.0.16; linux-x64)`). Kaynak bir git deposundaysa sürüme `+<commit>` eki gelir.
 
 Yayının özellikleri:
 - RID verilince `AiConvertor.Host.csproj` şu ayarları açar: `PublishSingleFile`, `SelfContained`, `IncludeNativeLibrariesForSelfExtract` ve gömülü PDB. Yerel kütüphaneler ve hata ayıklama bilgisi ikilinin içindedir.
@@ -195,7 +195,7 @@ Rol `--role <rol>` ya da `--role=<rol>` ile seçilir; verilmezse `all` çalış�
   - Denetlenen adlar `AiConvertor`, `ControlPlane`, `Agent`, `Gateway`, `Kestrel` ya da `Logging` bölümündekiler ile `AllowedHosts` ve `ForwardedHeaders_Enabled`'dır.
   - `ASPNETCORE_` ve `DOTNET_` önekli adlarda çerçevenin barındırma anahtarları da denetlenir (ör. `DOTNET_ENVIRONMENT` ile `DOTNET_Environment`). Öneksiz ve önekli adlar ayrı ayrı denetlenir; `http_proxy` ile `HTTP_PROXY` gibi diğer çiftlere dokunulmaz.
   - Katmanlama değişmez: `appsettings.json`'daki bir anahtarı tek bir ortam değişkeniyle ezmek (ör. systemd `Environment=`) reddedilmez; ortam değişkeni kazanır.
-- **Sürüm (`--version`):** `aiconvertor --version` stdout'a tek satır yazar ve 0 koduyla çıkar. Satır ürün sürümünü, gömülü .NET sürümünü ve RID'i taşır (ör. `aiconvertor 0.9.0 (.NET 10.0.14; linux-x64)`).
+- **Sürüm (`--version`):** `aiconvertor --version` stdout'a tek satır yazar ve 0 koduyla çıkar. Satır ürün sürümünü, gömülü .NET sürümünü ve RID'i taşır (ör. `aiconvertor 0.9.0 (.NET 10.0.16; linux-x64)`).
   - Tek dosya yayınında .NET sürümü ikiliye gömülü olandır; makinede kurulu sürümden farklı olabilir.
   - `--version` başka bir argümanla birlikte verilirse süreç başlamaz, stderr'e `The --version option must be used alone.` yazar ve 2 koduyla çıkar.
 - **Dinleyici raporu:** süreç her bağlı dinleyiciyi başlayınca bir log olayıyla bildirir: `Listener bound: <düzlem> <dinleyici> <port>`. Port 0 ile açılan dinleyicinin gerçek portu buradan okunur.
