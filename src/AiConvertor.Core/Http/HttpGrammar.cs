@@ -12,8 +12,8 @@ public static class HttpGrammar
     public static SearchValues<char> TokenChars { get; } =
         SearchValues.Create("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
 
-    // HTAB ve görünür ASCII ile boşluk: CR, LF ve NUL başlık bölmeye, diğer kontrol ve ASCII dışı karakterler kodlama
-    // belirsizliğine ve çalışma anında istemci ya da sunucu istisnasına yol açar.
+    // HTAB ve görünür ASCII ile boşluk: CR, LF ve NUL başlık bölmeye yol açar. Öteki denetim karakterlerini Kestrel
+    // yanıtta çalışma anında reddeder; ASCII dışı karakterin kodlaması istemciye ve backend'e göre değişir.
     private static readonly SearchValues<char> FieldValueChars = SearchValues.Create(
         "\t !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~");
 

@@ -126,6 +126,7 @@ public sealed class OutboundGuard
     /// <see cref="HttpRequestError.VersionNegotiationError"/> ile reddedilir. TLS'te sunucunun göndermediği eksik ara
     /// sertifika ağdan (AIA) indirilmez ve iptal denetimi yapılmaz (K-018). Güven sistem köklerinden ya da
     /// <see cref="OutboundHandlerOptions.Truststore"/>'dan gelir (K-031 (d); bkz. <see cref="CreateChainPolicy"/>).
+    /// İstek başlığı UTF-8 yazılır, yanıt başlığı ISO-8859-1 okunur (K-018); ayar sabittir.
     /// </summary>
     /// <remarks>
     /// <list type="bullet">
@@ -152,6 +153,11 @@ public sealed class OutboundGuard
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
             CertificateChainPolicy = chainPolicy,
         };
+
+        // Kestrel istek başlığını UTF-8 çözer, yanıt başlığını ISO-8859-1 yazar (GatewayListenerExtensions): değer iki
+        // yönde bayt eşit geçer. Seçici olmadan HTTP istemcisi ASCII dışı istek başlığını göndermeden düşürür.
+        inner.RequestHeaderEncodingSelector = static (_, _) => Encoding.UTF8;
+        inner.ResponseHeaderEncodingSelector = static (_, _) => Encoding.Latin1;
         return new OutboundGuardHandler(inner, options.MaxAutomaticRedirections,
             ownedCertificates: [.. chainPolicy.CustomTrustStore, .. chainPolicy.ExtraStore]);
     }

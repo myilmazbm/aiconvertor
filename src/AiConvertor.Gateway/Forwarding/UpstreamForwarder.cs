@@ -116,6 +116,7 @@ internal sealed partial class UpstreamForwarder
                 context.RemainingPrimaryAttempts = maxPrimaryAttempts - primaryAttempts;
                 context.FailoverCursor = cursor;
                 context.DiscardedStatus = 0;
+                context.AcceptedStatus = 0;
                 context.StatusRetryAllowed = canReattempt && !retry.Statuses.IsEmpty
                     && (context.RemainingPrimaryAttempts > 0 || cursor < upstream.Failovers.Count)
                     && (safe ??= IsSafe(httpContext.Request));
@@ -125,6 +126,7 @@ internal sealed partial class UpstreamForwarder
                 UpstreamAttemptKind kind;
                 var outcome = TargetOutcome.None;
                 var hookCanceled = false;
+                var headerLimitExceeded = false;
                 try
                 {
                     // Transformer kabul ettiği yanıtta yarım açık test iznini bağlamdaki kira üzerinden karara bağlar.
@@ -164,15 +166,23 @@ internal sealed partial class UpstreamForwarder
 
                     // Politika hatası ve kanca iptali hedefin sağlığı hakkında bilgi vermez. Atılmış 5xx yanıt
                     // başarısızlıktır; atılmış 4xx hedefin sağlığı hakkında bilgi vermez (istemcinin davranışıyla
-                    // oluşabilir). failure_statuses dışındaki 5xx yalnız pasif sağlık için hatadır (3G-5).
-                    if (context.Policies?.Failure is null && !hookCanceled)
+                    // oluşabilir). failure_statuses dışındaki 5xx yalnız pasif sağlık için hatadır (3G-5). Hedefin
+                    // suçlanamadığı iletim hatası da sonuçsuzdur (T-M11-10).
+                    headerLimitExceeded = error != ForwarderError.None
+                        && UpstreamAttempt.ExceedsResponseHeaderLimit(exception);
+                    if (context.Policies?.Failure is null && !hookCanceled && !headerLimitExceeded
+                        && !UpstreamAttempt.IsTargetNeutral(error, context.AcceptedStatus))
                     {
-                        outcome = context.DiscardedStatus == 0
+                        // Başlığı istemciye yazılamayan 5xx, atılmış ve temiz 5xx ile aynı kurala uyar.
+                        var answered = error == ForwarderError.ResponseHeaders && context.AcceptedStatus >= 500
+                            ? context.AcceptedStatus
+                            : context.DiscardedStatus;
+                        outcome = answered == 0
                             || kind is UpstreamAttemptKind.ClientSide or UpstreamAttemptKind.DeadlineExceeded
                                 ? UpstreamAttempt.ToOutcome(kind, httpContext.Response.StatusCode,
                                     upstream.CircuitFailureStatuses)
-                                : context.DiscardedStatus >= 500
-                                    ? UpstreamAttempt.ToOutcome(UpstreamAttemptKind.ServerError, context.DiscardedStatus,
+                                : answered >= 500
+                                    ? UpstreamAttempt.ToOutcome(UpstreamAttemptKind.ServerError, answered,
                                         upstream.CircuitFailureStatuses)
                                     : TargetOutcome.None;
                     }
@@ -195,11 +205,15 @@ internal sealed partial class UpstreamForwarder
 
                 // Karar RetryPolicy.CanAttemptAgain'dedir (3M-4): uygunluk, tekrar oynatılabilirlik, aday hedef, deadline ve
                 // bütçe. Dolacağı bilinen bekleme başlatılmaz; atılmış yanıtın birimini transformer atma kararında aldı.
-                // Bağlamdaki deneme numarası, kalan hak ve failover konumu bu turun başında yazıldı ve değişmedi.
+                // Bağlamdaki deneme numarası, kalan hak ve failover konumu bu turun başında yazıldı ve değişmedi. Kurulamayan
+                // istek (RequestCreation) her hedefte aynı hatayı verir; yeniden denenmez. Yanıt başlığı sınırını aşan yanıt da
+                // yeniden denenmez: istemcinin ürettiği aşım öteki hedeflere taşınmaz.
                 var result = new ForwardResult(error, exception, lease.Url, kind, attempt, false, discarded);
                 if (!canReattempt
                     || hookCanceled
                     || context.Policies?.Failure is not null
+                    || error == ForwarderError.RequestCreation
+                    || headerLimitExceeded
                     || kind is UpstreamAttemptKind.ClientSide or UpstreamAttemptKind.DeadlineExceeded
                     || httpContext.Response.HasStarted
                     || !retry.CanAttemptAgain(upstream, httpContext, context, kind, 0, discarded,

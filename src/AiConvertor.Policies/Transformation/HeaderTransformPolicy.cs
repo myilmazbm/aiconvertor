@@ -163,8 +163,8 @@ internal sealed class HeaderTransformPolicyFactory : IPolicyFactory
             else if (entry.Value.GetString() is not { Length: <= MaxValueLength } value
                 || !HttpGrammar.IsFieldValue(value))
             {
-                // CR, LF ve NUL başlığı böler; diğer kontrol ve ASCII dışı karakterler HttpClient ve Kestrel'de çalışma
-                // anında istisna fırlatır. Bu yüzden değer yükleme anında reddedilir.
+                // CR, LF ve NUL başlığı böler; öteki denetim karakterlerini Kestrel yanıtta çalışma anında reddeder; ASCII
+                // dışı karakterin kodlaması istemciye ve backend'e göre değişir. Bu yüzden değer yükleme anında reddedilir.
                 reader.Add(path, ConfigErrorCodes.InvalidValue, InvalidHeaderValueMessage);
             }
             else

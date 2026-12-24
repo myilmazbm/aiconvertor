@@ -40,6 +40,10 @@ internal static class UpstreamAttempt
     // İstisna zinciri beklenmedik biçimde derin olabilir; arama sınırlıdır.
     private const int MaxExceptionDepth = 16;
 
+    // HTTP istemcisinin iç tipi ve iletisi (.NET 10.0.16'da ölçüldü); bkz. ExceedsResponseHeaderLimit.
+    private const string HpackExceptionName = "System.Net.Http.HPack.HPackDecodingException";
+    private const string HpackLimitMessage = "The HTTP headers length exceeded the set limit of ";
+
     /// <summary>
     /// Denemeyi sınıflandırır. Sırayla: istemci iptali, dolmuş deadline, istemci tarafı iletim hatası, Outbound Guard
     /// reddi, alınan yanıtın durumu, bağlantı hatası, zaman aşımı; kalan hatalar
@@ -126,6 +130,35 @@ internal static class UpstreamAttempt
         && !failureStatuses.Contains(status)
             ? TargetOutcome.PassiveOnlyFailure
             : ToOutcome(kind);
+
+    /// <summary>
+    /// İletim hatası hedefin sağlığı hakkında bilgi vermiyor mu; true ise deneme sonuçsuzdur. İki durum vardır: YARP isteği
+    /// kuramadı ve hiç göndermedi (<see cref="ForwarderError.RequestCreation"/>) ya da backend 200–499 yanıtı verdi ve
+    /// Gateway başlığı istemciye yazamadı (<see cref="ForwarderError.ResponseHeaders"/>). Yanıt başlığı sınırının aşımı
+    /// ayrı denetlenir (<see cref="ExceedsResponseHeaderLimit"/>). Ayırma yapmaz.
+    /// </summary>
+    /// <param name="error">YARP'ın döndürdüğü hata.</param>
+    /// <param name="acceptedStatus">Kabul edilen backend yanıtının durumu; yanıt kabul edilmediyse 0.</param>
+    internal static bool IsTargetNeutral(ForwarderError error, int acceptedStatus) =>
+        error == ForwarderError.RequestCreation
+        || (error == ForwarderError.ResponseHeaders && acceptedStatus is >= 200 and <= 499);
+
+    /// <summary>
+    /// Backend yanıt verdi ama yanıt başlıkları (trailer dahil) HTTP istemcisinin sınırını
+    /// (<see cref="SocketsHttpHandler.MaxResponseHeadersLength"/>, .NET varsayılanı) aştı mı. Aşımı istemci, backend'in
+    /// yansıttığı bir istek başlığıyla üretebilir: deneme sonuçsuzdur ve yeniden denenmez. Yalnız iletim hatasında çağrılır.
+    /// </summary>
+    internal static bool ExceedsResponseHeaderLimit(Exception? exception) =>
+        FindException<Exception>(exception, static e =>
+            e is HttpRequestException { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded }
+            || IsHpackLimit(e)) is not null;
+
+    // HTTP/2'de tek başına sınırı aşan başlığı HPACK çözücüsü reddeder ve HttpRequestError taşımayan bir iç tip fırlatır.
+    // Bozuk HPACK verisi de aynı tiptir ve hedefin hatasıdır; ikisini yalnız ileti ayırır. İleti değişirse deneme yine
+    // hedefin hatası sayılır.
+    private static bool IsHpackLimit(Exception exception) =>
+        string.Equals(exception.GetType().FullName, HpackExceptionName, StringComparison.Ordinal)
+        && exception.Message.StartsWith(HpackLimitMessage, StringComparison.Ordinal);
 
     /// <summary>
     /// İstisna zincirinde <typeparamref name="T"/> tipindeki (ve varsa <paramref name="match"/>'e uyan) ilk istisnayı

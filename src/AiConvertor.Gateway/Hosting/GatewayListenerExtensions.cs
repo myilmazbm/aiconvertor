@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using AiConvertor.Core.Configuration;
 using AiConvertor.Gateway.Forwarding;
 using AiConvertor.Gateway.Policies;
@@ -33,6 +34,11 @@ public static class GatewayListenerExtensions
 
     /// <summary>İstek gövdesi üst sınırı (2 GiB); Kestrel'in 30 MB varsayılanı akışla iletimi kesmesin (FR-2.10).</summary>
     internal const long MaxRequestBodySize = 2L * 1024 * 1024 * 1024;
+
+    // Encoding.Latin1 kullanılmaz: U+00FF üstündeki karakterleri en yakın ASCII'ye çevirir; bunlar arasında ':', ';', '"'
+    // ve '/' vardır. İstisna atan kodlayıcı da kullanılmaz: başlıklar yazılırken fırlar ve istemci yanıtsız kalır.
+    private static readonly Encoding ResponseHeaderEncoding = Encoding.GetEncoding("iso-8859-1",
+        new EncoderReplacementFallback("?"), DecoderFallback.ReplacementFallback);
 
     /// <summary>
     /// Çerçeve ayarlarını denetler, <see cref="GatewayListenerOptions"/>'ı okur ve iki düz metin HTTP/1.1 dinleyicisini
@@ -85,6 +91,7 @@ public static class GatewayListenerExtensions
             tls.Validate();
 
             kestrel.AddServerHeader = false;
+            ConfigureHeaderEncoding(kestrel);
             kestrel.Limits.MaxRequestBodySize = MaxRequestBodySize;
 
             // Gateway rollerinde bağlantı yükseltme yoktur; bir yol yükseltme denese bile Kestrel reddeder. Sınır bütün
@@ -193,6 +200,14 @@ public static class GatewayListenerExtensions
         });
         return app;
     }
+
+    /// <summary>
+    /// Yanıt başlıkları ISO-8859-1 yazılır: giden handler backend'in başlığını aynı kümeyle okur
+    /// (<see cref="Core.Outbound.OutboundGuard"/>), değer istemciye bayt eşit ulaşır (K-018). U+00FF üstü karakter
+    /// <c>?</c> olur. İstek başlığının seçicisi atanmaz: Kestrel geçerli UTF-8 ister ve geçersizini 400 ile reddeder.
+    /// </summary>
+    internal static void ConfigureHeaderEncoding(KestrelServerOptions kestrel) =>
+        kestrel.ResponseHeaderEncodingSelector = static _ => ResponseHeaderEncoding;
 
     private static void RejectUnsafeFrameworkSettings(IConfiguration configuration)
     {

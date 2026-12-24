@@ -115,6 +115,11 @@ internal sealed class GatewayRequestContext
     public int DiscardedStatus { get; set; }
 
     /// <summary>
+    /// Süren denemenin kabul edilen (atılmayan) backend yanıtının durumu; transformer yazar. Yanıt kabul edilmediyse 0.
+    /// </summary>
+    public int AcceptedStatus { get; set; }
+
+    /// <summary>
     /// Akışlı gövdenin sarmalayıcısı: okunmaya başlandığını izler ve ilk okumada <see cref="Deadline"/>'ı kapatır.
     /// Deadline'ı olan ya da yeniden deneyebilen rotada, yanıt ön okuması açıkken her rotada tamponlanmamış gövdede
     /// kurulur; diğer durumlarda null'dır.

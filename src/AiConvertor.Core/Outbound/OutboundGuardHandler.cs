@@ -1,5 +1,7 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Unicode;
 
 namespace AiConvertor.Core.Outbound;
 
@@ -84,7 +86,7 @@ internal sealed class OutboundGuardHandler : HttpMessageHandler
     private static HttpRequestMessage? CreateRedirectRequest(HttpRequestMessage request, HttpResponseMessage response)
     {
         if (request.RequestUri is not { IsAbsoluteUri: true } requestUri
-            || response.Headers.Location is not { } location
+            || ReadLocation(response) is not { } location
             || !TryGetRedirectMethod(response.StatusCode, request, out var method))
         {
             return null;
@@ -100,10 +102,7 @@ internal sealed class OutboundGuardHandler : HttpMessageHandler
 
         // Yalnız aynı origin: politikaların eklediği secret'lar, Cookie, Authorization ve X-Forwarded-For başka bir
         // host'a gitmez; yeni host için DNS sorgusu ve bağlantı yapılmaz. Şema değişimi (https → http dahil) izlenmez.
-        if (!Uri.TryCreate(requestUri, location, out var target)
-            || !string.Equals(target.Scheme, requestUri.Scheme, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(target.IdnHost, requestUri.IdnHost, StringComparison.OrdinalIgnoreCase)
-            || target.Port != requestUri.Port)
+        if (!Uri.TryCreate(requestUri, location, out var target) || !IsSameOrigin(target, requestUri))
         {
             return null;
         }
@@ -126,6 +125,64 @@ internal sealed class OutboundGuardHandler : HttpMessageHandler
         }
 
         return next;
+    }
+
+    private static bool IsSameOrigin(Uri target, Uri requestUri)
+    {
+        if (!string.Equals(target.Scheme, requestUri.Scheme, StringComparison.OrdinalIgnoreCase)
+            || target.Port != requestUri.Port)
+        {
+            return false;
+        }
+
+        try
+        {
+            return string.Equals(target.IdnHost, requestUri.IdnHost, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (UriFormatException)
+        {
+            // Uri bazı ASCII dışı host'ları (ör. U+00AD) kabul eder ama IdnHost onlarda istisna atar. Değeri istemci,
+            // backend'in yansıttığı bir başlıkla üretebilir: istek düşmez ve hedef suçlanmaz, 3xx istemciye döner.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Yanıtın <c>Location</c> değeri; yoksa ya da URI değilse null. İç handler başlığı ISO-8859-1 okur; ASCII dışı değer
+    /// geçerli UTF-8 baytlarıysa UTF-8, değilse ISO-8859-1 çözülür. ASCII dışı değer birden çoksa null'dır.
+    /// </summary>
+    private static Uri? ReadLocation(HttpResponseMessage response)
+    {
+        if (!response.Headers.NonValidated.TryGetValues("Location", out var values)
+            || Ascii.IsValid(values.ToString()))
+        {
+            return response.Headers.Location;
+        }
+
+        // Headers.Location burada okunmaz: okuma ham değeri normalleştirilmiş biçimle değiştirir ve izlenmeyen
+        // yönlendirmede istemci özgün baytları alamazdı.
+        if (values.Count != 1)
+        {
+            return null;
+        }
+
+        var text = values.ToString();
+        if (!text.AsSpan().ContainsAnyExceptInRange('\0', '\u00FF'))
+        {
+            var bytes = Encoding.Latin1.GetBytes(text);
+            text = Utf8.IsValid(bytes) ? Encoding.UTF8.GetString(bytes) : text;
+        }
+
+        try
+        {
+            return Uri.TryCreate(text, UriKind.RelativeOrAbsolute, out var location) ? location : null;
+        }
+        catch (IndexOutOfRangeException)
+        {
+            // .NET 10.0.16'da TryCreate, host'u yalnız çift yönlü yazım denetimi olan file adresinde (ör. "file://" ve U+200F)
+            // false dönmez, bu istisnayı atar. Sonuç URI olmayan değerinkiyle aynıdır (bkz. IsSameOrigin).
+            return null;
+        }
     }
 
     protected override Task<HttpResponseMessage> SendAsync(

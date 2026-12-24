@@ -153,6 +153,8 @@ internal sealed class GatewayHttpTransformer : HttpTransformer
             return false;
         }
 
+        context.AcceptedStatus = (int)proxyResponse.StatusCode;
+
         // İz: upstream span'i kabul edilen son yanıtın başlıklarıyla biter; yanıt politikalarının span'leri ondan sonradır.
         context.Trace?.EndUpstream(context.AttemptNumber, completed: true);
 

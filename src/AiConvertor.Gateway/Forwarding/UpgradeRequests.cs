@@ -13,7 +13,7 @@ internal enum UpgradeRequestKind
     /// <summary>Yalnız <c>h2c</c> isteniyor; yükseltme yok sayılabilir (RFC 9110 §7.8).</summary>
     H2c,
 
-    /// <summary>Gateway'in desteklemediği bir yükseltme; istek iletilmeden reddedilir.</summary>
+    /// <summary>Gateway'in desteklemediği bir yükseltme ya da <c>CONNECT</c>; istek iletilmeden reddedilir.</summary>
     Unsupported,
 }
 
@@ -33,8 +33,10 @@ internal static class UpgradeRequests
 
         var features = httpContext.Features;
 
-        // HTTP/2+ extended CONNECT (RFC 8441) de bir tüneldir; M1 dinleyicisi HTTP/1.1 olsa da M6 için kapsanır.
-        if (features.Get<IHttpExtendedConnectFeature>()?.IsExtendedConnect == true)
+        // CONNECT tünel ister ve YARP onu iletemez (RequestCreation); istek hedef seçilmeden reddedilir. HTTP/2+ extended
+        // CONNECT (RFC 8441) de bir tüneldir; M1 dinleyicisi HTTP/1.1 olsa da M6 için kapsanır.
+        if (HttpMethods.IsConnect(httpContext.Request.Method)
+            || features.Get<IHttpExtendedConnectFeature>()?.IsExtendedConnect == true)
         {
             return UpgradeRequestKind.Unsupported;
         }
