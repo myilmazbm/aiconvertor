@@ -35,8 +35,9 @@ public static class SnapshotCheck
     /// <summary>
     /// Aşamaları sırayla çalıştırır: secret alanlarının şekli (çözülmemiş snapshot'ta,
     /// <see cref="SecretReferences.ValidateShapes"/>), <c>${VAR}</c> çözümü, snapshot doğrulaması, TLS malzemesi
-    /// (özel anahtarın zincirle eşleşmesi) ve politika doğrulaması. İlk hatalı aşamanın hataları döner ve sonraki
-    /// aşamalar çalışmaz; politika doğrulamasından önceki bir aşamada hata varsa hiçbir doğrulayıcı çağrılmaz.
+    /// (özel anahtarın zincirle eşleşmesi), sticky imza anahtarı (varlık ve uzunluk) ve politika doğrulaması. İlk hatalı
+    /// aşamanın hataları döner ve sonraki aşamalar çalışmaz; politika doğrulamasından önceki bir aşamada hata varsa hiçbir
+    /// doğrulayıcı çağrılmaz.
     /// Başarıda <paramref name="errors"/> boştur ve <paramref name="resolved"/> çözülmüş snapshot'tır.
     /// </summary>
     /// <param name="policyValidators">Tür adından doğrulayıcıya; tür kayıtlı değilse null.</param>
@@ -69,6 +70,12 @@ public static class SnapshotCheck
         }
 
         errors = TlsMaterialCheck.Validate(candidate);
+        if (errors.Count > 0)
+        {
+            return false;
+        }
+
+        errors = StickySigningKeyCheck.Validate(candidate);
         if (errors.Count > 0)
         {
             return false;

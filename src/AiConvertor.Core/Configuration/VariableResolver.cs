@@ -56,11 +56,12 @@ public static class VariableResolver
 
     /// <summary>
     /// Snapshot'ın başvurduğu değişken adlarını çözmeden toplar. Çözümün taradığı alanlar ve soldan sağa tek geçiş
-    /// kuralı aynıdır: politika config'lerinin dize değerleri (her derinlikte) ve hedef URL'leri; <c>$${</c> kaçışı
-    /// başvuru değildir. Bozuk başvurular yok sayılır (onları çözüm raporlar); bütçe sınırı uygulanmaz. Ayrıca her
-    /// keystore'un şekli geçerli <c>private_key</c> başvurusunun adı eklenir: o alan yerinde çözülmez, değeri Gateway
-    /// <c>variables</c>'tan okur (K-031 (b)). Sonuç ordinal bir kümedir. Kontrol düzlemi snapshot'a yalnız bu
-    /// değişkenleri koyar (MR-15).
+    /// kuralı aynıdır: <c>client_route.hosts</c>, politika config'lerinin dize değerleri (her derinlikte), hedef URL'leri
+    /// ve <c>connection.redirect_origins</c>; <c>$${</c> kaçışı başvuru değildir. Bozuk başvurular yok sayılır (onları
+    /// çözüm raporlar); bütçe sınırı uygulanmaz. Ayrıca her keystore'un <c>private_key</c>'inin ve her proxy'nin
+    /// <c>sticky_session.signing_key</c>'inin şekli geçerli başvurusunun adı eklenir: bu alanlar yerinde çözülmez,
+    /// değerlerini Gateway <c>variables</c>'tan okur (K-031 (b), K-042 (h)). Sonuç ordinal bir kümedir. Kontrol düzlemi
+    /// snapshot'a yalnız bu değişkenleri koyar (MR-15).
     /// </summary>
     public static IReadOnlySet<string> CollectReferences(ConfigSnapshot snapshot)
     {
@@ -80,6 +81,11 @@ public static class VariableResolver
         CollectPolicies(snapshot.Policies, names);
         foreach (var proxy in snapshot.Proxies)
         {
+            foreach (var host in proxy.ClientRoute?.Hosts ?? [])
+            {
+                CollectText(host, names);
+            }
+
             foreach (var endpoint in proxy.Endpoints)
             {
                 CollectPolicies(endpoint.Policies, names);
@@ -88,6 +94,16 @@ public static class VariableResolver
             foreach (var target in proxy.Upstream.Targets)
             {
                 CollectText(target.Url, names);
+            }
+
+            foreach (var origin in proxy.Upstream.Connection?.RedirectOrigins ?? [])
+            {
+                CollectText(origin, names);
+            }
+
+            if (SecretReferences.TryParseReference(proxy.Upstream.StickySession?.SigningKey, out var signingKey))
+            {
+                names.Add(signingKey);
             }
 
             CollectPolicies(proxy.Policies, names);
@@ -249,9 +265,11 @@ public static class VariableResolver
             Map(policies, path, (policy, itemPath) =>
                 Config(policy.Config, itemPath + ".config") is { } config ? policy with { Config = config } : policy);
 
-        // Belge sırası: endpoint'ler (her birinde politikalar), hedef URL'leri, proxy politikaları.
+        // Belge sırası: client_route.hosts, endpoint'ler (her birinde politikalar), hedef URL'leri,
+        // connection.redirect_origins, proxy politikaları.
         public ApiProxy Proxy(ApiProxy proxy, string path)
         {
+            var clientRoute = ClientRoute(proxy.ClientRoute, path + ".client_route.hosts");
             var endpoints = Map(proxy.Endpoints, path + ".endpoints", (endpoint, itemPath) =>
                 Policies(endpoint.Policies, itemPath + ".policies") is var list && !ReferenceEquals(list, endpoint.Policies)
                     ? endpoint with { Policies = list }
@@ -260,18 +278,32 @@ public static class VariableResolver
                 Field(target.Url, itemPath + ".url") is var url && !ReferenceEquals(url, target.Url)
                     ? target with { Url = url }
                     : target);
+            var connection = Connection(proxy.Upstream.Connection, path + ".upstream.connection.redirect_origins");
             var policies = Policies(proxy.Policies, path + ".policies");
-            if (ReferenceEquals(endpoints, proxy.Endpoints) && ReferenceEquals(targets, proxy.Upstream.Targets)
-                && ReferenceEquals(policies, proxy.Policies))
-            {
-                return proxy;
-            }
-
             var upstream = ReferenceEquals(targets, proxy.Upstream.Targets)
-                ? proxy.Upstream
-                : proxy.Upstream with { Targets = targets };
-            return proxy with { Endpoints = endpoints, Upstream = upstream, Policies = policies };
+                && ReferenceEquals(connection, proxy.Upstream.Connection)
+                    ? proxy.Upstream
+                    : proxy.Upstream with { Targets = targets, Connection = connection };
+            return ReferenceEquals(clientRoute, proxy.ClientRoute) && ReferenceEquals(endpoints, proxy.Endpoints)
+                && ReferenceEquals(upstream, proxy.Upstream) && ReferenceEquals(policies, proxy.Policies)
+                    ? proxy
+                    : proxy with { ClientRoute = clientRoute, Endpoints = endpoints, Upstream = upstream, Policies = policies };
         }
+
+        // Client Route'un yalnız host'ları çözülür (K-040 (d)); öteki alanlarında "${" düz metindir ya da reddedilir.
+        private ClientRouteSettings? ClientRoute(ClientRouteSettings? clientRoute, string hostsPath) =>
+            clientRoute is not null
+            && Map(clientRoute.Hosts, hostsPath, Field) is var hosts && !ReferenceEquals(hosts, clientRoute.Hosts)
+                ? clientRoute with { Hosts = hosts }
+                : clientRoute;
+
+        // Bağlantının yalnız origin listesi çözülür; client_certificate bir addır ve "${" onda bilinmeyen ad demektir
+        // (K-041).
+        private ConnectionSettings? Connection(ConnectionSettings? connection, string originsPath) =>
+            connection?.RedirectOrigins is { } written
+            && Map(written, originsPath, Field) is var origins && !ReferenceEquals(origins, written)
+                ? connection with { RedirectOrigins = origins }
+                : connection;
 
         // Dize değerleri JSON olarak yeniden kaçışlanır; değer config'in yapısını değiştiremez. Özellik adları, sıra ve
         // sayıların ham metni (1.50) korunur. Değişmeyen ya da hatalı config için null döner ve config olduğu gibi kalır.

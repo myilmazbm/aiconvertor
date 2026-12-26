@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Compression;
 using AiConvertor.Core.Errors;
+using AiConvertor.Gateway.Forwarding;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Primitives;
@@ -13,10 +14,15 @@ namespace AiConvertor.Gateway.Policies;
 internal readonly record struct RequestBodyResult(ReadOnlyMemory<byte> Body, ErrorDefinition? Error);
 
 /// <summary>
-/// Gövde okuyan politikalar için istek gövdesini havuzlu ve sınırlı bir tampona okur, gerekirse açar (FR-2.10;
-/// docs/politikalar.md "Gövde erişimi"). <c>Request.Body</c> okunan özgün baytlarla değiştirilir ve başlıklar
-/// değişmez; backend özgün gövdeyi alır.
+/// İstek gövdesini sınırlı bir tampona okur (FR-2.10; docs/politikalar.md "Gövde erişimi"). <c>Request.Body</c> okunan
+/// özgün baytlarla değiştirilir ve başlıklar değişmez; backend özgün gövdeyi alır. Gövde okuyan politikalar için
+/// <see cref="ReadAsync"/> gövdeyi gerekirse açar; yönlendirmede gövdeyi koruyan rotada politika okumadıysa
+/// <see cref="ReadRawAsync"/> onu yalnız ham okur (K-041 (j)).
 /// </summary>
+/// <remarks>
+/// Tamponlar havuzdandır ve istek bitince döner. Tek istisna, <see cref="GatewayRequestContext.KeepsRawBody"/> açıkken
+/// saklanan ham tampondur: geç biten bir gönderim onu yanıttan sonra da okuyabilir, bu yüzden çöp toplayıcıya kalır.
+/// </remarks>
 internal static class RequestBodyBuffer
 {
     public const int MaxBytes = 10 * 1024 * 1024;
@@ -32,28 +38,62 @@ internal static class RequestBodyBuffer
     }
 
     /// <summary>
-    /// Gövdeyi okur. Tamponlar istek bitince (<c>Response.RegisterForDispose</c>) havuza döner; hata yolunda hemen
-    /// döner. İstemci iptali <see cref="OperationCanceledException"/> olarak taşınır.
+    /// Gövdeyi okur ve açar. Tamponlar istek bitince (<c>Response.RegisterForDispose</c>) havuza döner; hata yolunda
+    /// hemen döner. İsteğin bağlamında <see cref="GatewayRequestContext.KeepsRawBody"/> açıksa ham gövde
+    /// <see cref="GatewayRequestContext.RawBody"/>'ye de yazılır. İstemci iptali
+    /// <see cref="OperationCanceledException"/> olarak taşınır.
     /// </summary>
-    public static async ValueTask<RequestBodyResult> ReadAsync(HttpContext httpContext,
-        CancellationToken cancellationToken)
+    public static ValueTask<RequestBodyResult> ReadAsync(HttpContext httpContext, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
         var request = httpContext.Request;
-        var contentLength = request.ContentLength;
-        if (contentLength > MaxBytes)
+        if (request.ContentLength > MaxBytes)
         {
-            return new RequestBodyResult(default, GatewayErrors.RequestBodyTooLarge);
+            return ValueTask.FromResult(new RequestBodyResult(default, GatewayErrors.RequestBodyTooLarge));
         }
 
         // Başlık denetimi okumadan önce yapılır: açılamayacak gövde boşuna okunmaz.
         if (ParseCoding(request.Headers.ContentEncoding) is not { } coding)
         {
-            return new RequestBodyResult(default, GatewayErrors.UnsupportedContentEncoding);
+            return ValueTask.FromResult(new RequestBodyResult(default, GatewayErrors.UnsupportedContentEncoding));
         }
 
+        var context = httpContext.Features.Get<GatewayRequestContext>();
+        return ReadCoreAsync(httpContext, coding, context is { KeepsRawBody: true } ? context : null,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Gövdeyi yalnız ham okur ve <see cref="GatewayRequestContext.RawBody"/>'ye yazar; gövdesiz istekte değer boştur.
+    /// <c>Content-Encoding</c> yorumlanmaz: gövdeyi açacak kimse yoktur ve backend onu olduğu gibi alır.
+    /// <c>Request.Body</c> her durumda konumlanabilir bir akışla değişir; böylece gövde akışlı sayılmaz ve deadline
+    /// iletim başlayınca kapanmaz. İptal <see cref="ReadAsync"/>'teki gibi taşınır.
+    /// </summary>
+    /// <returns>ERR-103 ya da ERR-104; başarıda null.</returns>
+    public static async ValueTask<ErrorDefinition?> ReadRawAsync(HttpContext httpContext,
+        GatewayRequestContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(httpContext);
+        ArgumentNullException.ThrowIfNull(context);
+        if (httpContext.Request.ContentLength > MaxBytes)
+        {
+            return GatewayErrors.RequestBodyTooLarge;
+        }
+
+        var result = await ReadCoreAsync(httpContext, Coding.Identity, context, cancellationToken)
+            .ConfigureAwait(false);
+        return result.Error;
+    }
+
+    // rawKeeper doluysa ham gövde ona yazılır ve ham tampon havuza dönmez.
+    private static async ValueTask<RequestBodyResult> ReadCoreAsync(HttpContext httpContext, Coding coding,
+        GatewayRequestContext? rawKeeper, CancellationToken cancellationToken)
+    {
+        var request = httpContext.Request;
+        var contentLength = request.ContentLength;
         if (contentLength == 0 || httpContext.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: false })
         {
+            KeepEmpty(request, rawKeeper);
             return default;
         }
 
@@ -75,6 +115,7 @@ internal static class RequestBodyBuffer
 
             if (rawLength == 0)
             {
+                KeepEmpty(request, rawKeeper);
                 return default;
             }
 
@@ -89,6 +130,12 @@ internal static class RequestBodyBuffer
             }
 
             request.Body = new MemoryStream(raw, 0, rawLength, writable: false);
+            if (rawKeeper is not null)
+            {
+                rawKeeper.RawBody = raw.AsMemory(0, rawLength);
+                lease.Raw = null;
+            }
+
             httpContext.Response.RegisterForDispose(lease);
             registered = true;
             return result;
@@ -110,6 +157,16 @@ internal static class RequestBodyBuffer
             {
                 lease.Dispose();
             }
+        }
+    }
+
+    // 0 baytlık parçalı gövde de akışlı sayılmasın diye okunmuş akışın yerine konumlanabilir boş akış konur.
+    private static void KeepEmpty(HttpRequest request, GatewayRequestContext? rawKeeper)
+    {
+        if (rawKeeper is not null)
+        {
+            rawKeeper.RawBody = ReadOnlyMemory<byte>.Empty;
+            request.Body = Stream.Null;
         }
     }
 

@@ -1,0 +1,57 @@
+@page "/console/environments/{EnvironmentName}/route-conflicts"
+@inherits ConsolePage
+@using AiConvertor.Console.Components.Shared
+<PageTitle>@T["route_conflicts.title"]</PageTitle>
+<h1>@T["route_conflicts.title"] <code>@EnvironmentName</code></h1>
+@if (Valid)
+{
+    <EnvironmentNav Name="@EnvironmentName" />
+    <p>@T["route_conflicts.body"]</p>
+    @if (Failure is not null)
+    {
+        <ProblemView Status="Failure.Status" Problem="Failure.Problem" />
+    }
+    @if (Report is { Revision: 0 })
+    {
+        <p>@T["route_conflicts.no_deployment"]</p>
+    }
+    else if (Report is { } report)
+    {
+        <dl>
+            <dt>@T["environment.revision"]</dt>
+            <dd>
+                @ConsoleFormat.Number(report.Revision)
+                <a href="@ResultsLink(report.Revision)">@T["deployment.results"]</a>
+            </dd>
+        </dl>
+        @if (report is { Total: 0, Items.Count: 0 })
+        {
+            <p>@T["route_conflicts.none"]</p>
+        }
+        else
+        {
+            <p>@CountLabel(T, report.Items.Count, report.Total) <strong>@Count(report.Items.Count, report.Total)</strong></p>
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">@T["route_conflicts.loser"]</th>
+                        <th scope="col">@T["route_conflicts.loser_path"]</th>
+                        <th scope="col">@T["route_conflicts.winner"]</th>
+                        <th scope="col">@T["route_conflicts.winner_path"]</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in report.Items)
+                    {
+                        <tr>
+                            <td><code>@item.ProxyId</code></td>
+                            <td><code>@item.Path</code></td>
+                            <td><code>@item.WinnerProxyId</code></td>
+                            <td><code>@item.WinnerPath</code></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+}

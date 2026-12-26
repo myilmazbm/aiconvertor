@@ -36,7 +36,8 @@ internal sealed record DeploymentEntry(ApiProxy Proxy, long ProxyVersion, bool R
 /// rollback'teki her proxy <c>proxy_key</c>'i ortamın güncel <see cref="ProxyKeyDocument"/>'ından alır (belge yoksa alan
 /// yazılmaz); undeploy'da ve deploy'daki öteki proxy'lerde etkin revizyondaki değer korunur. Saklama (FR-12.3): her
 /// yazan dağıtım, aynı işlemde ortamın revizyonlarını <see cref="ControlPlaneOptions.RevisionRetainCount"/>'a göre en çok
-/// <see cref="PruneBatchLimit"/> satır budar ve sildiyse <see cref="PruneAction"/> audit satırını yazar.
+/// <see cref="PruneBatchLimit"/> satır budar ve sildiyse <see cref="PruneAction"/> audit satırını yazar. Rota çakışması
+/// (K-040 (i)) dağıtımı engellemez: her eylem ve <c>dry_run</c> yanıtta uyarı döner; sonuç depoya ve audit'e yazılmaz.
 /// </summary>
 internal sealed partial class DeploymentService(
     IConfigStore store,
@@ -60,6 +61,10 @@ internal sealed partial class DeploymentService(
     internal const int PruneBatchLimit = 1000;
 
     internal const int MaxErrors = 100;
+
+    /// <summary>Bir yanıttaki en çok rota çakışması; toplam kesilmez.</summary>
+    internal const int MaxRouteConflicts = 100;
+
     internal const string TooLargeMessage = "The snapshot exceeds 16 MiB.";
     internal const string UnknownProxyMessage = "The proxy draft no longer exists.";
     internal const string ActiveTargetMessage = "target_revision must not be the active revision.";
@@ -67,6 +72,9 @@ internal sealed partial class DeploymentService(
     internal const string SecretRequiredMessage = "The referenced variable must be a secret variable.";
     internal const string ProxyKeyRequiredMessage =
         "The proxy uses a proxy-key policy but has no proxy key in the target environment.";
+    internal const string RouteConflictMessage =
+        "The endpoint has the same path, host, header and method criteria as an endpoint of an earlier proxy; " +
+        "requests go to the earlier proxy.";
 
     private const string ProxiesPrefix = "$.proxies[";
     private const string GlobalPoliciesPrefix = "$.policies[";
@@ -89,7 +97,7 @@ internal sealed partial class DeploymentService(
         {
             await using var read = await store.BeginAsync(StoreAccess.Read, ct);
             var checkedPlan = await PlanAsync(read, environment, request, ct);
-            return Result(environment, request.Action, null, checkedPlan.Entries);
+            return Result(environment, request.Action, null, checkedPlan);
         }
 
         await using var transaction = await store.BeginAsync(StoreAccess.Write, ct);
@@ -136,7 +144,7 @@ internal sealed partial class DeploymentService(
             LogDeployedCertificateExpiring(logger, environment, revision, keystore.Name, keystore.RemainingDays);
         }
 
-        return Result(environment, request.Action, revision, plan.Entries);
+        return Result(environment, request.Action, revision, plan);
     }
 
     /// <summary>Ortam yoksa 404 ERR-603.</summary>
@@ -378,8 +386,8 @@ internal sealed partial class DeploymentService(
             throw Invalid([new ProblemError { Path = "$", Code = ConfigErrorCodes.SnapshotTooLarge, Message = TooLargeMessage }]);
         }
 
-        // Çözülmüş snapshot yalnız doğrulama içindir; saklanan içerik çözülmemiş snapshot'tır.
-        if (!SnapshotCheck.TryValidate(snapshot, policies.GetValidator, out _, out var errors))
+        // Çözülmüş snapshot yalnız doğrulama ve çakışma hesabı içindir; saklanan içerik çözülmemiş snapshot'tır.
+        if (!SnapshotCheck.TryValidate(snapshot, policies.GetValidator, out var resolved, out var errors))
         {
             throw Invalid(ToProblemErrors(errors, proxies, snapshot.Policies));
         }
@@ -400,7 +408,8 @@ internal sealed partial class DeploymentService(
             throw Invalid(ToProblemErrors(ruleErrors, proxies, snapshot.Policies));
         }
 
-        return new Plan(counter, entries, source, serialized, keystores.Expiring);
+        return new Plan(counter, entries, source, serialized, keystores.Expiring,
+            RouteConflicts.Compute(resolved, MaxRouteConflicts));
     }
 
     /// <summary>
@@ -448,9 +457,10 @@ internal sealed partial class DeploymentService(
 
     /// <summary>
     /// <c>secret_required</c> (K-031 (b), (c)): <see cref="SecretReferences.Collect"/>'in her başvurusunun (keystore
-    /// <c>private_key</c>'leri, politika <c>client_secret</c>'ları) andığı değişken ortamın etkin kapsamında (ortama özel
-    /// değişken, yoksa global) secret olmalıdır. Tanımsız değişkeni Core'un <c>undefined_variable</c> aşaması raporlamıştır.
-    /// Değer okunmaz ve zarf çözülmez; hata yalnız yolu ve sabit mesajı taşır.
+    /// <c>private_key</c>'leri, politika <c>client_secret</c>'ları, <c>sticky_session.signing_key</c>'ler) andığı değişken
+    /// ortamın etkin kapsamında (ortama özel değişken, yoksa global) secret olmalıdır. Tanımsız değişkeni Core'un
+    /// <c>undefined_variable</c> aşaması raporlamıştır. Değer okunmaz ve zarf çözülmez; hata yalnız yolu ve sabit mesajı
+    /// taşır.
     /// </summary>
     private async Task<List<ConfigError>> SecretRequiredAsync(IConfigTransaction tx, string environment,
         ConfigSnapshot snapshot, CancellationToken ct)
@@ -711,15 +721,28 @@ internal sealed partial class DeploymentService(
         return details;
     }
 
-    private static DeploymentResult Result(string environment, string action, long? revision,
-        IReadOnlyList<DeploymentEntry> entries) => new()
-        {
-            Environment = environment,
-            Action = action,
-            Revision = revision,
-            DryRun = revision is null,
-            Proxies = [.. entries.Select(e => e.Proxy.Id)],
-        };
+    private static DeploymentResult Result(string environment, string action, long? revision, Plan plan) => new()
+    {
+        Environment = environment,
+        Action = action,
+        Revision = revision,
+        DryRun = revision is null,
+        Proxies = [.. plan.Entries.Select(e => e.Proxy.Id)],
+
+        // Uyarı yoksa iki alan da yazılmaz: boş liste ve 0 sözleşmede yoktur.
+        Warnings = plan.Conflicts.Total == 0 ? null : [.. plan.Conflicts.Items.Select(RouteConflictWarning)],
+        WarningCount = plan.Conflicts.Total == 0 ? null : plan.Conflicts.Total,
+    };
+
+    private static DeploymentWarning RouteConflictWarning(RouteConflictItem item) => new()
+    {
+        Code = DeploymentWarningCodes.RouteConflict,
+        Path = item.Path,
+        Message = RouteConflictMessage,
+        ProxyId = item.ProxyId,
+        WinnerProxyId = item.WinnerProxyId,
+        WinnerPath = item.WinnerPath,
+    };
 
     private static ManagementProblemException Invalid(IReadOnlyList<ProblemError> errors) =>
         new(ManagementErrors.DeploymentInvalid, errors);
@@ -731,7 +754,7 @@ internal sealed partial class DeploymentService(
         string keystore, int remainingDays);
 
     private sealed record Plan(long Counter, List<DeploymentEntry> Entries, long? SourceRevision, byte[] Serialized,
-        List<ExpiringKeystore> Expiring);
+        List<ExpiringKeystore> Expiring, RouteConflictResult Conflicts);
 }
 
 /// <summary>

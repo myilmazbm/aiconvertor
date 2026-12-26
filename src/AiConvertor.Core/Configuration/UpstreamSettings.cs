@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json.Serialization;
 
 namespace AiConvertor.Core.Configuration;
@@ -84,6 +86,10 @@ public sealed record ErrorHandlingSettings
         get => _statuses;
         init => _statuses = value ?? [];
     }
+
+    /// <summary><c>condition</c> tipinde hata koşulu (K-043 (m)); null ise yoktur ve yazılmaz.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ConditionSettings? Condition { get; init; }
 }
 
 /// <summary>
@@ -133,7 +139,10 @@ public sealed record ConnectionSettings
     // Enum alanları nesne varsa daima yazılır.
     public ConnectionPoolType Pool { get; init; }
 
-    /// <summary>İzlenecek en çok yönlendirme sayısı; yönlendirme yalnız aynı origin'e izlenir.</summary>
+    /// <summary>
+    /// İzlenecek en çok yönlendirme sayısı. Yönlendirme varsayılan olarak yalnız aynı origin'e izlenir;
+    /// <see cref="RedirectOrigins"/> yazılan origin'leri ekler (K-041 (k)).
+    /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? MaxRedirects { get; init; }
 
@@ -145,4 +154,64 @@ public sealed record ConnectionSettings
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Truststore { get; init; }
+
+    /// <summary>
+    /// Hedeflere sunulan istemci sertifikasının, ortamın <c>environment.tls.keystores</c>'undaki adı (K-041 (a)); null ise
+    /// sertifika sunulmaz.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClientCertificate { get; init; }
+
+    /// <summary>
+    /// Aynı origin'e yönlendirmede metodun ve gövdenin korunması (K-041 (i)); null ise <c>false</c>'tur. Yazılmış
+    /// <c>false</c> yazılır.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RedirectPreserveMethod { get; init; }
+
+    /// <summary>Yönlendirmenin izlenebildiği farklı origin'ler (K-041 (k)); null ise yalnız aynı origin izlenir.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? RedirectOrigins { get; init; }
+
+    /// <summary>Worker'da hedef başına aynı anda bağlantı kullanan istek sınırı (K-042 (i)); null ise sınırsızdır.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxConnections { get; init; }
+
+    /// <summary><see cref="MaxConnections"/> doluyken en uzun bekleme (milisaniye).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PoolWaitTimeoutMs { get; init; }
+
+    /// <summary>
+    /// SSE gövdesinin hareketsizlik sınırı (saniye, K-042 (j)); null ise rotanın <c>timeout_seconds</c> değeri geçerlidir.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? StreamIdleTimeoutSeconds { get; init; }
+}
+
+/// <summary>Sticky session ayarları (FR-2.3, K-042 (a)–(h)).</summary>
+public sealed record StickySessionSettings
+{
+    public required StickySessionType Type { get; init; }
+
+    /// <summary>Bağlılık çerezinin adı; null ise ad proxy kimliğinden türer.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CookieName { get; init; }
+
+    /// <summary>Çerezin geçerlilik süresi (saniye).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TtlSeconds { get; init; }
+
+    /// <summary>
+    /// Çerezin imza anahtarını taşıyan değişkene <c>${AD}</c> başvurusu; anahtarın kendisi değildir ve yerinde çözülmez.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SigningKey { get; init; }
+
+    // Doğrulanmamış belgede başvuru yerine anahtarın kendisi yazılmış olabilir; ToString onu yazmaz.
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append(CultureInfo.InvariantCulture,
+            $"Type = {Type}, CookieName = {CookieName}, TtlSeconds = {TtlSeconds}");
+        return true;
+    }
 }

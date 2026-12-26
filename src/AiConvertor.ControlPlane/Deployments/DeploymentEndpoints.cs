@@ -23,15 +23,17 @@ using Microsoft.Extensions.Primitives;
 namespace AiConvertor.ControlPlane.Deployment;
 
 /// <summary>
-/// Dağıtım uçları (docs/yonetim-api.md "Dağıtım ve revizyonlar"; FR-12): etkin dağıtım, dağıtım işlemi, revizyon
-/// geçmişi, revizyon silme ve keep işareti (FR-12.3, FR-12.4). Dağıtım işleminin kendisi <see cref="DeploymentService"/>'tedir;
-/// bu sınıf ortamı, gövdeyi, alan kurallarını ve sorgu parametrelerini denetler. Revizyon snapshot'ının dışa aktarımı
-/// (<c>admin</c>) <see cref="RevisionSnapshotExport"/>'tadır.
+/// Dağıtım uçları (docs/yonetim-api.md "Dağıtım ve revizyonlar"; FR-12): etkin dağıtım, rota çakışmaları (FR-1.3), dağıtım
+/// işlemi, revizyon geçmişi, revizyon silme ve keep işareti (FR-12.3, FR-12.4). Dağıtım işleminin kendisi
+/// <see cref="DeploymentService"/>'tedir; bu sınıf ortamı, gövdeyi, alan kurallarını ve sorgu parametrelerini denetler.
+/// Revizyon snapshot'ının dışa aktarımı (<c>admin</c>) <see cref="RevisionSnapshotExport"/>'tadır.
 /// </summary>
 internal sealed class DeploymentEndpoints(
     IConfigStore store,
     EnvironmentRevisions revisions,
     DeploymentService deployments,
+    RevisionCodec codec,
+    ActiveRevisionGate conflictGate,
     ControlPlaneOptions options,
     ILogger<DeploymentEndpoints> logger)
 {
@@ -78,6 +80,8 @@ internal sealed class DeploymentEndpoints(
             context => Resolve(context).DeleteRevisionAsync(context));
         v1.MapPut("/environments/{environment}/revisions/{revision}/keep",
             context => Resolve(context).SetRevisionKeepAsync(context));
+        v1.MapGet("/environments/{environment}/route-conflicts",
+            context => Resolve(context).GetRouteConflictsAsync(context));
     }
 
     /// <summary>
@@ -132,6 +136,65 @@ internal sealed class DeploymentEndpoints(
             },
             ManagementJsonContext.Default.EnvironmentDeployment);
         await ResourceResponses.WriteAsync(context, StatusCodes.Status200OK, null, body);
+    }
+
+    /// <summary>
+    /// Etkin revizyonun rota çakışmaları (K-040 (h), (i); <c>viewer</c>, audit yazılmaz). Değişkenler revizyonun kendi
+    /// değerleriyle çözülür. Etkin revizyon yoksa <c>revision</c> 0 ve boş liste döner. İçeriği okunamayan ya da
+    /// çözülemeyen revizyon 500 ERR-600 alır: boş liste "çakışma yok" demektir (fail-closed). Aynı anda tek hesap yürür
+    /// (<see cref="ActiveRevisionGate"/>).
+    /// </summary>
+    internal async Task GetRouteConflictsAsync(HttpContext context)
+    {
+        var environment = RouteEnvironment(context);
+        var ct = context.RequestAborted;
+        byte[] body;
+        await conflictGate.EnterAsync(ct);
+        try
+        {
+            body = await ReadRouteConflictsAsync(environment, ct);
+        }
+        finally
+        {
+            // Yanıt yazımı yuvanın dışındadır: yavaş istemci yuvayı tutamaz.
+            conflictGate.Release();
+        }
+
+        await ResourceResponses.WriteAsync(context, StatusCodes.Status200OK, null, body);
+    }
+
+    // Raporun JSON baytları. Ayrı metottur: revizyon içeriği bu metodun yerelidir ve yanıt yazılırken bellekte tutulmaz.
+    private async Task<byte[]> ReadRouteConflictsAsync(string environment, CancellationToken ct)
+    {
+        long active;
+        RevisionRecord? record = null;
+        await using (var transaction = await store.BeginAsync(StoreAccess.Read, ct))
+        {
+            await DeploymentService.EnsureEnvironmentAsync(transaction, environment, ct);
+            active = await revisions.GetActiveAsync(transaction, environment, ct);
+            if (active > 0)
+            {
+                record = await transaction.GetRevisionRecordAsync(environment, active, ct)
+                    ?? throw new InvalidOperationException("The active revision record does not exist.");
+            }
+        }
+
+        // Çözme ve hesap CPU işidir; okuma işlemi bu sırada açık tutulmaz.
+        var conflicts = record is null ? null : ComputeRouteConflicts(environment, record);
+        var report = new RouteConflictReport
+        {
+            Environment = environment,
+            Revision = active,
+            Total = conflicts?.Total ?? 0,
+            Items = [.. (conflicts?.Items ?? []).Select(item => new RouteConflict
+            {
+                ProxyId = item.ProxyId,
+                Path = item.Path,
+                WinnerProxyId = item.WinnerProxyId,
+                WinnerPath = item.WinnerPath,
+            })],
+        };
+        return JsonSerializer.SerializeToUtf8Bytes(report, ManagementJsonContext.Default.RouteConflictReport);
     }
 
     /// <summary>Dağıtım işlemi. Sıra: ortam (404), gövde (415, 413, 400), alan kuralları (422), işlem.</summary>
@@ -446,6 +509,15 @@ internal sealed class DeploymentEndpoints(
         CreatedAt = record.CreatedAt,
         Actor = record.Actor,
     };
+
+    // Revizyon dağıtımda doğrulanmıştır; doğrulama yinelenmez. Çözüm hataları taşınmaz, istisna metni sabittir.
+    private RouteConflictResult ComputeRouteConflicts(string environment, RevisionRecord record)
+    {
+        var snapshot = codec.Decode(environment, record.Revision, record.Content);
+        return VariableResolver.TryResolve(snapshot, out var resolved, out _)
+            ? RouteConflicts.Compute(resolved, DeploymentService.MaxRouteConflicts)
+            : throw new InvalidDataException("The variables of the active revision could not be resolved.");
+    }
 
     // Yol parametresi ad kuralına göre denetlenmez; belge yoksa 404 döner. Boş değer hiçbir ortamın adı değildir.
     private static string RouteEnvironment(HttpContext context) =>

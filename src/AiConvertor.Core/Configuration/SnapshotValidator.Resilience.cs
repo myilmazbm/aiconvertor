@@ -168,16 +168,21 @@ public static partial class SnapshotValidator
             return;
         }
 
+        RejectUnsupported(errorHandling.Type == ErrorHandlingType.Condition, path + ".type", errors);
+
         var statuses = errorHandling.Statuses;
         var listPath = path + ".statuses";
         var listValid = ValidateStatuses(statuses, listPath, MaxStatusCount, LevelListMessage, errors);
 
-        // Boş status_list hiçbir yanıtı hata saymazdı; default tipi listeyi sessizce yok sayardı.
+        // Boş status_list hiçbir yanıtı hata saymazdı; öteki tipler listeyi sessizce yok sayardı.
         if (listValid && (errorHandling.Type == ErrorHandlingType.StatusList) != (statuses.Count > 0))
         {
             Add(errors, listPath, ConfigErrorCodes.InvalidValue,
-                "Statuses must be non-empty for status_list and empty for default.");
+                "Statuses must be non-empty for status_list and empty for other types.");
         }
+
+        // Ret tipe bağlı değildir: öteki tiplerde yazılmış koşul da sessizce yok sayılırdı.
+        RejectUnsupported(errorHandling.Condition is not null, path + ".condition", errors);
     }
 
     private static void ValidateRetry(RetrySettings? retry, string path, List<ConfigError> errors)
@@ -252,6 +257,13 @@ public static partial class SnapshotValidator
             Add(errors, versionPath, ConfigErrorCodes.InvalidValue,
                 "HTTP version h2c cannot be combined with an active health check; health checks use HTTP/1.1.");
         }
+    }
+
+    // Kalan tek ret, tanımsız sticky türünündür (SnapshotValidator.Sticky.cs). query_encoding'in doğrulama kuralı yoktur:
+    // üç kip de geçerlidir ve küme dışı değeri okuyucu reddeder (K-042 "Sözleşme").
+    private static void RejectUnsupportedUpstreamFields(Upstream upstream, string path, List<ConfigError> errors)
+    {
+        ValidateStickySession(upstream, path + ".sticky_session", errors);
     }
 
     // Liste uzunluğu, öğe aralığı (400–599) ve tekrar; liste hatası öğeleri gizler. Hata yoksa true döner.
@@ -332,13 +344,13 @@ public static partial class SnapshotValidator
     }
 
     // Farklı hedef anahtarı sondaki '/' karakterleri kırpılmış URL'dir (ordinal); hedef durumu Gateway'de bu anahtarla
-    // paylaşılır (T-M3-04). canary ve mirror sayılmaz.
-    private static int CountDistinctTargets(IReadOnlyList<Target> targets)
+    // paylaşılır (T-M3-04). canary ve mirror sayılmaz; primaryOnly iken failover_only da sayılmaz.
+    private static int CountDistinctTargets(IReadOnlyList<Target> targets, bool primaryOnly = false)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var target in targets)
         {
-            if (target.Type is TargetType.Primary or TargetType.FailoverOnly)
+            if (target.Type == TargetType.Primary || (!primaryOnly && target.Type == TargetType.FailoverOnly))
             {
                 keys.Add(target.Url.TrimEnd('/'));
             }

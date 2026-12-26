@@ -15,10 +15,11 @@ namespace AiConvertor.ControlPlane.Certificates;
 /// <summary>
 /// <c>GET /v1/environments/{environment}/certificates</c> (<c>viewer</c>; docs/yonetim-api.md "Ortam sertifikaları"):
 /// ortamın etkin revizyonundaki keystore ve truststore sertifikaları, süre aşamalarıyla (FR-17.4, K-031 (g)). Okuma
-/// olduğu için audit yazılmaz; ETag yoktur. Yanıt PEM ve özel anahtar taşımaz.
+/// olduğu için audit yazılmaz; ETag yoktur. Yanıt PEM ve özel anahtar taşımaz. Aynı anda tek liste üretilir
+/// (<see cref="ActiveRevisionGate"/>).
 /// </summary>
 internal sealed class EnvironmentCertificateEndpoints(
-    IConfigStore store, EnvironmentCertificates certificates, TimeProvider time)
+    IConfigStore store, EnvironmentCertificates certificates, ActiveRevisionGate gate, TimeProvider time)
 {
     private const string EnvironmentKey = "environment";
 
@@ -38,6 +39,25 @@ internal sealed class EnvironmentCertificateEndpoints(
             ? name
             : throw new ManagementProblemException(ManagementErrors.NotFound);
         var ct = context.RequestAborted;
+        byte[] body;
+        await gate.EnterAsync(ct);
+        try
+        {
+            body = await ReadListAsync(environment, ct);
+        }
+        finally
+        {
+            // Yanıt yazımı yuvanın dışındadır: yavaş istemci yuvayı tutamaz.
+            gate.Release();
+        }
+
+        await ResourceResponses.WriteAsync(context, StatusCodes.Status200OK, null, body);
+    }
+
+    // Listenin JSON baytları; yuva sahibi çağırır. Ayrı metottur: çözülmüş içerik ve envanter bu metodun yerelidir ve
+    // yanıt yazılırken bellekte tutulmaz.
+    private async Task<byte[]> ReadListAsync(string environment, CancellationToken ct)
+    {
         ActiveCertificates active;
         await using (var read = await store.BeginAsync(StoreAccess.Read, ct))
         {
@@ -45,9 +65,8 @@ internal sealed class EnvironmentCertificateEndpoints(
             active = await certificates.ReadAsync(read, environment, ct);
         }
 
-        var body = EnvironmentCertificates.ToList(environment, active, time.GetUtcNow());
-        await ResourceResponses.WriteAsync(context, StatusCodes.Status200OK, null,
-            JsonSerializer.SerializeToUtf8Bytes(body, ManagementJsonContext.Default.EnvironmentCertificateList));
+        var list = EnvironmentCertificates.ToList(environment, active, time.GetUtcNow());
+        return JsonSerializer.SerializeToUtf8Bytes(list, ManagementJsonContext.Default.EnvironmentCertificateList);
     }
 
     private static EnvironmentCertificateEndpoints Resolve(HttpContext context) =>

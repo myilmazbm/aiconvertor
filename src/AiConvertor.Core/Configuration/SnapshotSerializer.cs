@@ -328,6 +328,17 @@ public static partial class SnapshotSerializer
             return inMetadata;
         }
 
+        if (proxy.ClientRoute is { } clientRoute)
+        {
+            var inClientRoute = FindNull(clientRoute.Paths, path + ".client_route.paths")
+                ?? FindNull(clientRoute.Hosts, path + ".client_route.hosts")
+                ?? FindNull(clientRoute.Headers, path + ".client_route.headers");
+            if (inClientRoute is not null)
+            {
+                return inClientRoute;
+            }
+        }
+
         var endpoints = proxy.Endpoints;
         for (var j = 0; j < endpoints.Count; j++)
         {
@@ -339,7 +350,8 @@ public static partial class SnapshotSerializer
 
             var found = FindNull(endpoint.Methods, endpointPath + ".methods")
                 ?? FindNull(endpoint.Policies, endpointPath + ".policies")
-                ?? FindNull(endpoint.GlobalPolicies, endpointPath + ".global_policies");
+                ?? FindNull(endpoint.GlobalPolicies, endpointPath + ".global_policies")
+                ?? (endpoint.Soap is { } soap ? FindNull(soap.Operations, endpointPath + ".soap.operations") : null);
             if (found is not null)
             {
                 return found;
@@ -347,6 +359,9 @@ public static partial class SnapshotSerializer
         }
 
         return FindNull(proxy.Upstream.Targets, path + ".upstream.targets")
+            ?? (proxy.Upstream.Connection?.RedirectOrigins is { } redirectOrigins
+                ? FindNull(redirectOrigins, path + ".upstream.connection.redirect_origins")
+                : null)
             ?? FindNull(proxy.Policies, path + ".policies")
             ?? FindNull(proxy.GlobalPolicies, path + ".global_policies")
             ?? FindNull(proxy.ErrorTemplates, path + ".error_templates", SnapshotValidator.IsTemplateKey);

@@ -21,8 +21,11 @@ namespace AiConvertor.Console.Components.Pages.Deployments;
 /// Gizli <c>versions[&lt;proxy id&gt;]</c> her proxy'nin sayfa yüklenirkenki taslak sürümüdür (listenin <c>version</c>
 /// alanı, ondalık tam sayı); deploy'da seçilen proxy'ninki <c>proxy_version</c> olarak gider. Böylece gözden geçirilen
 /// taslak dağıtılır.</item>
-/// <item>Başarı (dry run değil): 302 <c>/console/environments/{ad}/revisions/{n}</c>. Dry run: doğrulama paneli ve
-/// yeni snapshot'ın proxy listesi.</item>
+/// <item>Uyarısız başarı (dry run değil): 302 <c>/console/environments/{ad}/revisions/{n}</c>. Dry run: doğrulama paneli
+/// ve yeni snapshot'ın proxy listesi.</item>
+/// <item>Uyarılı başarı (T-M10-09; K-040 (i)): 200 ve aynı sayfa. Yeni revizyon, sonuç bağlantısı ve uyarı paneli
+/// görünür; tablo yeniden okunur ve gizli <c>expected_revision</c> yeni revizyondur. Aynı gövdenin ikinci gönderimi eski
+/// revizyonu taşır ve 409 alır. Uyarı paneli dry run'da da görünür.</item>
 /// <item>409 ERR-802: hata görünümü ve ortamın güncel revizyonu; gizli <c>expected_revision</c> güncel değere geçer.
 /// 409 ERR-807: liste yeniden okunur; hata görünümü ve taslağın güncel sürümü görünür, seçilen proxy'nin gizli sürümü
 /// güncel değere geçer. İkisinde de ikinci gönderim bilinçli kayıttır.</item>
@@ -92,6 +95,14 @@ public partial class Deployment
 
     private DeploymentResult? Validated { get; set; }
 
+    /// <summary>Uyarılı başarılı dağıtımın revizyonu; uyarısız başarı sonuç sayfasına yönlendirir.</summary>
+    private long? DeployedRevision { get; set; }
+
+    private IReadOnlyList<DeploymentWarning> Warnings { get; set; } = [];
+
+    /// <summary>Uyarıların kesilmemiş toplamı; <see cref="Warnings"/> sunucuda kesilmiş olabilir.</summary>
+    private int WarningTotal { get; set; }
+
     // Formun değerleri: GET'te sayfanın okuduğu ve sorgunun verdiği, gönderimde formdan gelen değerler.
     private string Action { get; set; } = DeploymentActions.Deploy;
 
@@ -123,6 +134,15 @@ public partial class Deployment
         DeploymentActions.Redeploy => text["deployment.action.redeploy"],
         DeploymentActions.Rollback => text["deployment.action.rollback"],
         _ => action,
+    };
+
+    /// <summary>
+    /// Uyarının metni koddan seçilir; bilinmeyen kodda sunucunun İngilizce iletisi veri olarak gösterilir (K-004).
+    /// </summary>
+    internal static string WarningText(ConsoleText text, DeploymentWarning warning) => warning.Code switch
+    {
+        DeploymentWarningCodes.RouteConflict => text["deployment.warning.route_conflict"],
+        _ => warning.Message,
     };
 
     protected override async Task OnInitializedAsync()
@@ -177,12 +197,21 @@ public partial class Deployment
         {
             var result = JsonSerializer.Deserialize(response.Body, ManagementJsonContext.Client.DeploymentResult)
                 ?? throw new JsonException("The deployment response has no body.");
-            if (!result.DryRun && result.Revision is { } revision)
+            Warnings = result.Warnings ?? [];
+            WarningTotal = result.WarningCount ?? Warnings.Count;
+            if (result.DryRun || result.Revision is not { } revision)
+            {
+                Validated = result;
+            }
+            else if (Warnings.Count == 0)
             {
                 throw new NavigationException(ResultsLink(revision));
             }
+            else
+            {
+                await ShowDeployedAsync(revision);
+            }
 
-            Validated = result;
             return;
         }
 
@@ -201,6 +230,16 @@ public partial class Deployment
         {
             await ShowDraftVersionAsync(proxyId);
         }
+    }
+
+    // Tablo yeni dağıtımdan okunur; okunamazsa eski revizyonun tablosu yeni revizyonun yanında kalmaz. Kilit okunan
+    // değil, bu dağıtımın revizyonudur: araya giren dağıtım sonraki gönderimde 409 verir.
+    private async Task ShowDeployedAsync(long revision)
+    {
+        DeployedRevision = revision;
+        Current = null;
+        await LoadDeploymentAsync();
+        ExpectedRevision = ConsoleFormat.Number(revision);
     }
 
     // Taslağın güncel sürümü listenin version alanındadır; seçilen proxy'nin gizli ve görünen sürümü ona geçer. Liste

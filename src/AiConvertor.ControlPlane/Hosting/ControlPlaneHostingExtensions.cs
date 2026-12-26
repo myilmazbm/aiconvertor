@@ -157,6 +157,7 @@ public static class ControlPlaneHostingExtensions
         services.AddSingleton<VariableEndpoints>();
         services.AddSingleton<ProxyEndpoints>();
         services.AddSingleton<ProxyKeyEndpoints>();
+        services.AddSingleton<ProxyOpenApiEndpoints>();
 
         // Çekici IDnsResolver ve LoopbackOutboundExemption'ı DI'da varsa kullanır; ikisi de yalnız testlerde kaydedilir.
         services.AddSingleton<ImportSourceFetcher>();
@@ -178,6 +179,7 @@ public static class ControlPlaneHostingExtensions
         services.AddSingleton<RevisionFeed>();
         services.AddSingleton<SnapshotComposer>();
         services.AddSingleton<DeploymentService>();
+        services.AddSingleton<ActiveRevisionGate>();
         services.AddSingleton<DeploymentEndpoints>();
         services.AddSingleton<RevisionSnapshotExport>();
         services.AddSingleton<SigningKeys>();
@@ -318,7 +320,7 @@ public static class ControlPlaneHostingExtensions
     /// yalnız Debug), Host denetimi (loopback adları, bağlantının yerel adresi ve <c>ControlPlane:ManagementHostNames</c>;
     /// DNS rebinding'e karşı), routing, kimlik doğrulama, fail-closed yetkilendirme,
     /// <c>GET /health/live</c>, <c>GET /metrics</c> (<c>viewer</c>; <c>/v1</c> ve OpenAPI belgesi dışında),
-    /// <c>GET /v1/openapi.json</c>, erişim, ortam, sistem ayarı, değişken, proxy, proxy key, içe
+    /// <c>GET /v1/openapi.json</c>, erişim, ortam, sistem ayarı, değişken, proxy, proxy key, proxy OpenAPI'si, içe
     /// aktarma, dağıtım, Worker kaydı, Worker durumu, imza anahtarı, tüketici, kimlik bilgisi, ortam sertifikası, izleme,
     /// log arama, audit arama ve test isteği uçları.
     /// <see cref="AddControlPlane"/> çağrılmış olmalıdır.
@@ -366,6 +368,7 @@ public static class ControlPlaneHostingExtensions
         VariableEndpoints.Map(v1);
         ProxyEndpoints.Map(v1);
         ProxyKeyEndpoints.Map(v1);
+        ProxyOpenApiEndpoints.Map(v1);
         ImportEndpoints.Map(v1);
         DeploymentEndpoints.Map(v1);
         WorkerEndpoints.Map(v1);

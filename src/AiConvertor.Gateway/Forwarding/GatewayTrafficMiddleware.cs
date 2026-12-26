@@ -1,5 +1,7 @@
+using System.Diagnostics.CodeAnalysis;
 using AiConvertor.Core.Configuration;
 using AiConvertor.Core.Errors;
+using AiConvertor.Core.Http;
 using AiConvertor.Core.Outbound;
 using AiConvertor.Gateway.Logging;
 using AiConvertor.Gateway.Policies;
@@ -9,21 +11,26 @@ using AiConvertor.Gateway.Tracing;
 using AiConvertor.Gateway.Upstreams;
 using AiConvertor.Spi.Policies;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
+using Microsoft.Net.Http.Headers;
 using Yarp.ReverseProxy.Forwarder;
 
 namespace AiConvertor.Gateway.Forwarding;
 
 /// <summary>
-/// Trafik dinleyicisinin tek işleyicisi: snapshot → bağlam → kodlanmış yol denetimi → ayrılmış önek (K-028 (e)) →
-/// rota → yükseltme denetimi → deadline → politikaların istek aşaması → bulkhead → <see cref="UpstreamForwarder"/>'ın
-/// deneme döngüsü (hedef seçimi, iletim, sınıflandırma, hedef durumu, yeniden deneme ve failover) → hata eşlemesi
-/// (FR-1.1, FR-2.2, FR-2.4–2.7, FR-4.2, FR-20.8). İstek yolunda merkezi erişim yoktur (MR-2); gövdeler akış halinde
-/// iletilir (FR-2.10); baskı altında küçük yanıt gövdesi ön okunur (<see cref="ResponseReadAhead"/>). Tüm hata yanıtları katalogdaki kodla, isteğin korelasyon kimliğiyle ve snapshot etkinken hata
-/// şablonlarıyla (FR-4.6) döner; rota bulunduktan sonraki hata yanıtlarında gövdeden önce politikaların hata aşaması
-/// çalışır (FR-4.2 Hata Hattı). İstemci kaynaklı hatalar upstream'e yüklenmez. Trafik logu kuyruğu açıksa her istek
-/// yanıt bittikten sonra kuyruğa tek kayıt yazar (FR-4.2 "Loglama: her zaman en son ve asenkron", K-036 (a)). İzleme
-/// açıksa ve rota süzgece uyuyorsa isteğin izi kaydıyla taşınır (K-036 (e)).
+/// Trafik dinleyicisinin tek işleyicisi: snapshot → bağlam → rota kararı (kodlanmış yol denetimi, ayrılmış önek
+/// (K-028 (e)), eşleşme ve ham yol denetimleri (K-042 (k), (l)); <see cref="TryMatchRoute"/>) → yükseltme denetimi →
+/// başlık değeri denetimi → deadline → politikaların istek aşaması → sorgu kipi (K-042 (n)) → bulkhead → gövdenin ham
+/// okunması (yalnız yönlendirmede gövdeyi koruyan rotada, politika okumadıysa; K-041 (j)) →
+/// <see cref="UpstreamForwarder"/>'ın deneme döngüsü (hedef seçimi, bağlantı kapısı, iletim, sınıflandırma, hedef
+/// durumu, yeniden deneme ve failover) → hata eşlemesi (FR-1.1, FR-2.2, FR-2.4–2.7, FR-4.2, FR-20.8). İstek yolunda
+/// merkezi erişim yoktur (MR-2); gövdeler akış halinde iletilir (FR-2.10); baskı altında küçük yanıt gövdesi ön okunur
+/// (<see cref="ResponseReadAhead"/>). Tüm hata yanıtları katalogdaki kodla, isteğin korelasyon kimliğiyle ve snapshot
+/// etkinken hata şablonlarıyla (FR-4.6) döner; rota bulunduktan sonraki hata yanıtlarında gövdeden önce politikaların
+/// hata aşaması çalışır (FR-4.2 Hata Hattı). İstemci kaynaklı hatalar upstream'e yüklenmez. Trafik logu kuyruğu açıksa
+/// her istek yanıt bittikten sonra kuyruğa tek kayıt yazar (FR-4.2 "Loglama: her zaman en son ve asenkron", K-036 (a)).
+/// İzleme açıksa ve rota süzgece uyuyorsa isteğin izi kaydıyla taşınır (K-036 (e)).
 /// </summary>
 internal sealed partial class GatewayTrafficMiddleware
 {
@@ -102,36 +109,19 @@ internal sealed partial class GatewayTrafficMiddleware
         RequestDeadline? deadline = null;
         try
         {
-            // Rota eşleşmesinden önce (G-13, G-3): kodlanmış ayırıcılı ya da yol parametreli (;) yol, tanımsız bir rota
-            // altında da 404 yerine 400 alır.
-            // Ret istemci sonucudur ve loglanmaz.
-            if (EncodedPathSeparators.IsRejected(httpContext))
+            // Ret istemci sonucudur ve loglanmaz. Rotasızdır: ham yol rotasına uyan istekte de sistem geneli şablon
+            // kullanılır ve politika kancası çalışmaz (K-042 (k)).
+            if (!TryMatchRoute(httpContext, context, snapshot, path, out var route, out var refusal, out var allow))
             {
-                await WriteErrorAsync(scope, GatewayErrors.BadRequest).ConfigureAwait(false);
-                return;
-            }
-
-            // Ayrılmış önek bütün rollerde rota tablosuna girmez (K-028 (e)): catch-all bir proxy Worker kimlik uçlarını
-            // gölgeleyemez. Kimlik uçlarının işleyicisi verilmişse dinleyici katmanı bu yolları buraya göndermez; bu
-            // kural işleyicisiz rollerde ve işleyicinin seçmediği yollarda tek savunmadır. Ret istemci sonucudur.
-            if (ReservedPaths.IsReserved(path))
-            {
-                await WriteErrorAsync(scope, GatewayErrors.RouteNotFound).ConfigureAwait(false);
-                return;
-            }
-
-            var match = snapshot.Routes.Match(httpContext.Request.Method, path);
-            if (match.Value is not { } route)
-            {
-                var methodNotAllowed = match.Status == RouteMatchStatus.MethodNotAllowed;
-                await WriteErrorAsync(scope,
-                    methodNotAllowed ? GatewayErrors.MethodNotAllowed : GatewayErrors.RouteNotFound,
-                    methodNotAllowed ? match.Allow : null).ConfigureAwait(false);
+                await WriteErrorAsync(scope, refusal, allow).ConfigureAwait(false);
                 return;
             }
 
             scope = scope with { Route = route };
             context.Route = route;
+
+            // Politikalardan önce yazılır: gövdeyi okuyan politikanın tamponu da ham gövdeyi saklar (K-041 (j)).
+            context.KeepsRawBody = route.Upstream.ClientKey.Options.PreserveRedirectMethod;
 
             // İz log kaydıyla taşınır; kuyruk kapalıysa istek izlenmez (K-036 (e)). İzleme kapalıyken iş tek okuma ve
             // karşılaştırmadır.
@@ -150,6 +140,15 @@ internal sealed partial class GatewayTrafficMiddleware
                 case UpgradeRequestKind.H2c:
                     UpgradeRequests.Disable(httpContext);
                     break;
+            }
+
+            // Kestrel denetim karakterini ve HTTP/2'de baştaki ve sondaki boşluğu kabul eder. Katı hedef böyle isteğin
+            // akışını ya da bağlantısını kapatır ve sağlıklıyken suçlanırdı. Değer kırpılmaz, boş satır da atılmaz:
+            // iletilen bayt istemcininkinden farklı olurdu (K-018).
+            if (HasMalformedHeaderValue(httpContext.Request.Headers))
+            {
+                await WriteErrorAsync(scope, GatewayErrors.BadRequest).ConfigureAwait(false);
+                return;
             }
 
             // Deadline istek aşaması politikalarını, tüm denemeleri ve gecikmeleri kapsar; kancalar ona bağlı belirteç
@@ -174,6 +173,19 @@ internal sealed partial class GatewayTrafficMiddleware
                 return;
             }
 
+            // Politikalardan sonra ve denemelerden önce bir kez (K-042 (n)): politika istemcinin sorgusunu görür, bütün
+            // denemeler aynı baytları gönderir.
+            if (route.QueryEncoding is { } mode)
+            {
+                if (!QueryEncoding.TryEncode(mode, httpContext.Request.QueryString.Value ?? "", out var encodedQuery))
+                {
+                    await WriteErrorAsync(scope, GatewayErrors.BadRequest).ConfigureAwait(false);
+                    return;
+                }
+
+                context.EncodedQuery = encodedQuery;
+            }
+
             // Yuva alınmadan önce (3G-6): TryEnter ile yuvayı bırakan try/finally arasında istisna doğurabilecek satır
             // kalmaz; aksi halde yuva sızardı.
             context.UpstreamPath = route.GetUpstreamPath(path);
@@ -190,13 +202,25 @@ internal sealed partial class GatewayTrafficMiddleware
             // Yuva bağlamla tutulur: açık kipte yanıt ön okuması (ResponseReadAhead) onu gövde upstream'den okununca
             // bırakabilir. Kapalı kipte (varsayılan) yuvayı yalnız aşağıdaki son blok bırakır.
             context.HoldUpstreamSlot(upstream.ProxyState);
-            ForwardResult result;
+            ErrorDefinition? bodyError = null;
+            ForwardResult result = default;
             try
             {
+                // Yuvadan sonra okunur: aynı anda tutulan ham gövde sayısı bulkhead ile sınırlı kalır. Hedef seçiminden
+                // öncedir: gövdesini yavaş gönderen istemci dengeleyiciyi ilerletmez ve hedefin iznini tutmaz.
+                if (context is { KeepsRawBody: true, RawBody: null })
+                {
+                    bodyError = await RequestBodyBuffer.ReadRawAsync(httpContext, context, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
                 // Sayaç iletim (akışlı istek gövdesi ve yanıt gövdesi dahil) bitene kadar tutulur; açık kipte ön okumalı
                 // yanıtta upstream gövdesi okununca bırakılır. Bırakma idempotenttir.
-                result = await _forwarder.ForwardAsync(httpContext, context, route, cancellationToken)
-                    .ConfigureAwait(false);
+                if (bodyError is null)
+                {
+                    result = await _forwarder.ForwardAsync(httpContext, context, route, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -208,11 +232,26 @@ internal sealed partial class GatewayTrafficMiddleware
                 }
             }
 
+            if (bodyError is not null)
+            {
+                // Sınırı aşan ya da bozuk gövde istemci sonucudur ve loglanmaz (politikanın okuduğu gövde gibi).
+                await WriteErrorAsync(scope, bodyError).ConfigureAwait(false);
+                return;
+            }
+
             if (result.NoTarget)
             {
                 // Panik modu yoktur: hiçbir hedef istek alamıyorsa backend çağrılmadan fail-closed 503 döner.
                 LogNoAvailableTarget(_logger, route.ProxyId, context.CorrelationId, TraceId(context));
                 await WriteErrorAsync(scope, GatewayErrors.NoAvailableTarget).ConfigureAwait(false);
+                return;
+            }
+
+            if (result.PoolWaitTimedOut)
+            {
+                // Bulkhead reddi gibi: loglanmaz, metrikle izlenir. Hedef suçlanmamıştır ve istek ona gönderilmemiştir.
+                _metrics.PoolWaitTimeout(route.ProxyId);
+                await WriteErrorAsync(scope, GatewayErrors.UpstreamConnectionWaitTimeout).ConfigureAwait(false);
                 return;
             }
 
@@ -222,11 +261,17 @@ internal sealed partial class GatewayTrafficMiddleware
             {
                 await HandlePolicyFailureAsync(scope, failure).ConfigureAwait(false);
             }
+            else if (result.Kind == UpstreamAttemptKind.StreamIdleTimeout)
+            {
+                HandleStreamIdleTimeout(scope, result);
+            }
             else if (deadline is { IsExpired: true })
             {
                 await HandleDeadlineExceededAsync(scope).ConfigureAwait(false);
             }
-            else if (result.Error != ForwarderError.None || result.DiscardedWithoutTarget)
+            else if ((result.Error != ForwarderError.None || result.DiscardedWithoutTarget)
+                // Hedefin istek gövdesini okumadan tam verdiği yanıt hata değildir; olduğu gibi istemciye bırakılır.
+                && !UpstreamAttempt.IsAnsweredUpload(result.Error, context.AcceptedStatus, result.Exception))
             {
                 await HandleForwarderErrorAsync(scope, result).ConfigureAwait(false);
             }
@@ -238,7 +283,8 @@ internal sealed partial class GatewayTrafficMiddleware
         }
         catch (OperationCanceledException) when (deadline is { IsExpired: true })
         {
-            // Politika, gövde okuma ya da gecikme deadline belirteciyle kesildi (M-7); iç hata değildir.
+            // Politika, gövde okuma, bağlantı kapısındaki bekleme ya da gecikme deadline belirteciyle kesildi (M-7); iç
+            // hata değildir.
             await HandleDeadlineExceededAsync(scope).ConfigureAwait(false);
         }
         catch (PolicyExecutionException failure)
@@ -260,6 +306,117 @@ internal sealed partial class GatewayTrafficMiddleware
             }
         }
     }
+
+    /// <summary>
+    /// Rota kararının bütün adımları (K-042 (k), (l)). İşaretli istek kodlanmış ayırıcı ya da yol parametresi taşır
+    /// (<see cref="EncodedPathSeparators"/>); yalnız ham yol rotasına uyarsa iletilir. Ham yol rotasına uyan her istek,
+    /// işaretsiz olsa da, ham yol retlerinden, ayrılmış önek denetiminden ve kanonik yolla yapılan ikinci eşleşmeden geçer:
+    /// backend'in kanonik okuyacağı yol başka bir rotanınsa o rotanın politikaları atlatılmış olurdu.
+    /// </summary>
+    private static bool TryMatchRoute(HttpContext httpContext, GatewayRequestContext context, CompiledSnapshot snapshot,
+        string path, [NotNullWhen(true)] out CompiledRoute? route, [NotNullWhen(false)] out ErrorDefinition? refusal,
+        out string? allow)
+    {
+        route = null;
+        allow = null;
+
+        // Rota eşleşmesinden önce (G-13, G-3): işaretli yol, tanımsız bir rota altında da 404 yerine 400 alır.
+        var marked = EncodedPathSeparators.IsRejected(httpContext);
+        if (marked && !snapshot.HasRawPathRoutes)
+        {
+            refusal = GatewayErrors.BadRequest;
+            return false;
+        }
+
+        // Ayrılmış önek bütün rollerde rota tablosuna girmez (K-028 (e)): catch-all bir proxy Worker kimlik uçlarını
+        // gölgeleyemez. Kimlik uçlarının işleyicisi verilmişse dinleyici katmanı bu yolları buraya göndermez; bu
+        // kural işleyicisiz rollerde ve işleyicinin seçmediği yollarda tek savunmadır.
+        if (!marked && ReservedPaths.IsReserved(path))
+        {
+            refusal = GatewayErrors.RouteNotFound;
+            return false;
+        }
+
+        var match = Match(httpContext, context, snapshot, path);
+        if (marked && match.Value is not { RawPath: true })
+        {
+            refusal = GatewayErrors.BadRequest;
+            return false;
+        }
+
+        if (match.Value is not { } matched)
+        {
+            allow = match.Allow;
+            refusal = match.Status == RouteMatchStatus.MethodNotAllowed
+                ? GatewayErrors.MethodNotAllowed
+                : GatewayErrors.RouteNotFound;
+            return false;
+        }
+
+        if (matched.RawPath)
+        {
+            var rawTarget = httpContext.Features.Get<IHttpRequestFeature>()?.RawTarget;
+            if (!RawRequestPath.TryGetUpstreamPath(rawTarget, matched.BasePath, out var rawPath, out var upstreamPath,
+                    matched.EncodedBasePath)
+                || !CanonicalRequestPath.TryCreate(rawPath, out var canonicalPath))
+            {
+                refusal = GatewayErrors.BadRequest;
+                return false;
+            }
+
+            if (ReservedPaths.IsReserved(path) || ReservedPaths.IsReserved(canonicalPath))
+            {
+                refusal = GatewayErrors.RouteNotFound;
+                return false;
+            }
+
+            // Aynı başvuru aynı endpoint ve aynı taban yolu demektir; 404 ve 405'te değer null'dır.
+            if (!string.Equals(canonicalPath, path, StringComparison.Ordinal)
+                && !ReferenceEquals(Match(httpContext, context, snapshot, canonicalPath).Value, matched))
+            {
+                refusal = GatewayErrors.BadRequest;
+                return false;
+            }
+
+            context.RawUpstreamPath = upstreamPath;
+        }
+
+        route = matched;
+        refusal = null;
+        return true;
+    }
+
+    private static bool HasMalformedHeaderValue(IHeaderDictionary headers)
+    {
+        foreach (var (name, values) in headers)
+        {
+            foreach (var value in values)
+            {
+                if (!HttpGrammar.IsWellFormedFieldValue(value))
+                {
+                    return true;
+                }
+            }
+
+            // HTTP istemcisi HTTP/2'de satırları tek alanda birleştirir ve ayırıcı boşlukla biter (", ", Cookie'de "; "):
+            // boş son satır alanı boşlukla bitirir. User-Agent'ın ayırıcısı yalnız boşluktur; onda boş ilk satır da alanı
+            // boşlukla başlatır.
+            if (values.Count > 1
+                && (string.IsNullOrEmpty(values[^1])
+                    || (string.IsNullOrEmpty(values[0])
+                        && string.Equals(name, HeaderNames.UserAgent, StringComparison.OrdinalIgnoreCase))))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Host, FR-4.7'nin host'udur: güvenilmeyen peer'in X-Forwarded-Host ve Forwarded başlıkları rotayı seçemez.
+    private static RouteMatch<CompiledRoute> Match(HttpContext httpContext, GatewayRequestContext context,
+        CompiledSnapshot snapshot, string path) =>
+        snapshot.Routes.Match(httpContext.Request.Method, path, context.ForwardedHost, httpContext.Request.Headers);
 
     /// <summary>
     /// Ayrılmış yol işleyicisini (Worker kimlik uçları) trafik loguyla sarar (K-036 (a), SK-8 seçenek A). İşleyici hattın
@@ -330,6 +487,16 @@ internal sealed partial class GatewayTrafficMiddleware
         return WriteOrAbortAsync(scope, GatewayErrors.UpstreamTimeout);
     }
 
+    // Yanıt başlamıştır: istemci yarım akışı tamamlanmış sanmasın diye bağlantı kesilir.
+    private void HandleStreamIdleTimeout(ErrorScope scope, in ForwardResult result)
+    {
+        var context = scope.Context;
+        var route = scope.Route!;
+        LogStreamIdleTimeout(_logger, (long)route.StreamIdleTimeout!.Value.TotalSeconds, route.ProxyId,
+            new Uri(result.Destination!).Authority, context.CorrelationId, TraceId(context));
+        scope.HttpContext.Abort();
+    }
+
     private Task HandlePolicyFailureAsync(ErrorScope scope, PolicyExecutionException failure)
     {
         // İstisna nesnesi verilmez: sarmalayıcının mesajı sabittir, iç istisnanın yalnız tip adı taşınır (MR-11).
@@ -374,11 +541,15 @@ internal sealed partial class GatewayTrafficMiddleware
             default:
                 // Yeniden deneme için atılan yanıtın yerine yeni deneme yapılamadıysa (nadir yarış; hata None) istemci
                 // 502 ERR-301 alır. Kancası kendi belirteciyle iptal olan deneme Timeout sınıfındadır (M-7).
+                // TLS hatası yalnız istemci sertifikası sunan upstream'de ERR-304'tür (K-041 (g)).
                 definition = error == ForwarderError.RequestTimedOut || result.Kind == UpstreamAttemptKind.Timeout
                     ? GatewayErrors.UpstreamTimeout
                     : UpstreamAttempt.FindException<OutboundBlockedException>(exception) is not null
                         ? GatewayErrors.OutboundBlocked
-                        : GatewayErrors.UpstreamUnavailable;
+                        : scope.Route.Upstream.ClientKey.Options.ClientIdentity is not null
+                            && UpstreamAttempt.IsTlsFailure(exception)
+                            ? GatewayErrors.UpstreamMtlsFailed
+                            : GatewayErrors.UpstreamUnavailable;
 
                 // İstisna nesnesi verilmez: mesajı ve iç zinciri URL ya da başlık taşıyabilir (MR-11).
                 LogUpstreamFailure(_logger, definition.Code, error, exception?.GetBaseException().GetType().FullName,
@@ -474,6 +645,12 @@ internal sealed partial class GatewayTrafficMiddleware
             + "correlation id {CorrelationId}, trace id {TraceId}.")]
     private static partial void LogDeadlineExceeded(ILogger logger, long deadlineSeconds, int attempts, string proxyId,
         string correlationId, string traceId);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Upstream response stream exceeded the idle limit of {IdleSeconds} s; proxy {ProxyId}, destination "
+            + "{Destination}, correlation id {CorrelationId}, trace id {TraceId}.")]
+    private static partial void LogStreamIdleTimeout(ILogger logger, long idleSeconds, string proxyId,
+        string destination, string correlationId, string traceId);
 
     [LoggerMessage(Level = LogLevel.Debug,
         Message = "Retry budget exhausted for proxy {ProxyId}; correlation id {CorrelationId}.")]

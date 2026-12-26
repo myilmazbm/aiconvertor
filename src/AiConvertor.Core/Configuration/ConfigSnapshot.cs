@@ -118,6 +118,7 @@ public sealed record ApiProxy
     private int _timeoutSeconds = 30;
     private readonly IReadOnlyList<PolicyDefinition> _policies = [];
     private readonly IReadOnlyList<string> _globalPolicies = [];
+    private readonly IReadOnlyList<string>? _disabledPolicies;
     private readonly IReadOnlyDictionary<string, ErrorTemplate> _errorTemplates =
         ReadOnlyDictionary<string, ErrorTemplate>.Empty;
 
@@ -136,6 +137,20 @@ public sealed record ApiProxy
     public required ProxyType Type { get; init; }
 
     public required string BasePath { get; init; }
+
+    /// <summary>
+    /// Client Route: ek taban yolları, host ve başlık ölçütleri (FR-1.3, K-040); null ise yoktur ve yazılmaz. Boş nesne
+    /// ölçütsüz proxy ile aynıdır.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClientRouteSettings? ClientRoute { get; init; }
+
+    /// <summary>
+    /// İstemcinin yazdığı yol baytlarının iletilmesi (K-042 (k)); <c>false</c> iken yazılmaz. Böylece bu alanı kullanmayan
+    /// snapshot'ın kanonik baytları ve özeti değişmez.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RawPath { get; init; }
 
     [JsonIgnore]
     public int TimeoutSeconds
@@ -174,6 +189,17 @@ public sealed record ApiProxy
     {
         get => _globalPolicies;
         init => _globalPolicies = value ?? [];
+    }
+
+    /// <summary>
+    /// Bu proxy'de kapalı olan politikaların kimlikleri (FR-4.5, K-043 (k)); null ise kapalı politika yoktur ve alan
+    /// yazılmaz. Boş liste null olur: aynı anlamın iki kanonik yazımı ve iki özeti olmaz.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? DisabledPolicies
+    {
+        get => _disabledPolicies;
+        init => _disabledPolicies = value is { Count: 0 } ? null : value;
     }
 
     public IReadOnlyDictionary<string, ErrorTemplate> ErrorTemplates
@@ -222,6 +248,47 @@ public sealed record ProxyMetadata
     public ProxySharing Sharing { get; init; }
 }
 
+/// <summary>
+/// Proxy'nin Client Route ölçütleri (FR-1.3, K-040 (c), (d)). Nesne varken üç liste boş da olsa yazılır. Boş liste ölçüt
+/// değildir. Ölçütler güvenlik sınırı değildir: istemci host'u ve başlığı kendisi yazar.
+/// </summary>
+public sealed record ClientRouteSettings
+{
+    private readonly IReadOnlyList<string> _paths = [];
+    private readonly IReadOnlyList<string> _hosts = [];
+    private readonly IReadOnlyList<RouteHeaderMatch> _headers = [];
+
+    /// <summary><c>base_path</c>'e eklenen taban yolları.</summary>
+    public IReadOnlyList<string> Paths
+    {
+        get => _paths;
+        init => _paths = value ?? [];
+    }
+
+    /// <summary>Kabul edilen host'lar; öğeler VEYA ile birleşir.</summary>
+    public IReadOnlyList<string> Hosts
+    {
+        get => _hosts;
+        init => _hosts = value ?? [];
+    }
+
+    /// <summary>İstenen başlıklar; öğeler VE ile birleşir.</summary>
+    public IReadOnlyList<RouteHeaderMatch> Headers
+    {
+        get => _headers;
+        init => _headers = value ?? [];
+    }
+}
+
+/// <summary>Client Route'un başlık ölçütü: başlık istekte bir kez bulunur ve değeri ordinal eşittir.</summary>
+public sealed record RouteHeaderMatch
+{
+    public required string Name { get; init; }
+
+    /// <summary>Beklenen değer; secret değildir ve dışa aktarımda açık yazılır.</summary>
+    public required string Value { get; init; }
+}
+
 /// <summary>Proxy altındaki bir endpoint.</summary>
 public sealed record ApiEndpoint
 {
@@ -254,6 +321,33 @@ public sealed record ApiEndpoint
         get => _globalPolicies;
         init => _globalPolicies = value ?? [];
     }
+
+    /// <summary>SOAP operasyon listesi (FR-5.2, K-045 (b)); null ise endpoint düz passthrough'tur ve alan yazılmaz.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SoapEndpointSettings? Soap { get; init; }
+}
+
+/// <summary>SOAP endpoint'inin ayarları (K-045 (b)).</summary>
+public sealed record SoapEndpointSettings
+{
+    /// <summary>Kabul edilen operasyonlar; listede olmayan action backend'e gitmez.</summary>
+    public required IReadOnlyList<SoapOperation> Operations { get; init; }
+}
+
+/// <summary>Bir SOAP operasyonu.</summary>
+public sealed record SoapOperation
+{
+    public required string Name { get; init; }
+
+    /// <summary>İsteğin action değeri; boş dize geçerlidir.</summary>
+    public required string Action { get; init; }
+
+    /// <summary>
+    /// Gövdenin ilk öğesi (<c>{ad-alanı}yerel-ad</c> ya da <c>yerel-ad</c>); yalnız test konsolunun örnek zarfında
+    /// kullanılır.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Element { get; init; }
 }
 
 /// <summary>Proxy'nin hedef kümesi ve yük dengeleme algoritması.</summary>
@@ -283,6 +377,14 @@ public sealed record Upstream
     /// <summary>Bağlantı ayarları (FR-2.7, FR-2.8); null ise tüm alanlar varsayılandır.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ConnectionSettings? Connection { get; init; }
+
+    /// <summary>İstemcinin aynı hedefe bağlanması (FR-2.3, K-042); null ise kapalıdır.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StickySessionSettings? StickySession { get; init; }
+
+    /// <summary>Sorgu dizesinin iletim kipi (K-042 (n)); null ise .NET'in bugünkü iletimi geçerlidir.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public QueryEncodingMode? QueryEncoding { get; init; }
 }
 
 /// <summary>Upstream'deki tek bir hedef adres (FR-2.1).</summary>

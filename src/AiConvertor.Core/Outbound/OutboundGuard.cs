@@ -92,6 +92,21 @@ public sealed class OutboundGuard
     public static IReadOnlyList<IPNetwork> AlwaysBlocked { get; } = Array.AsReadOnly(AlwaysBlockedNetworks);
 
     /// <summary>
+    /// Yönlendirmede yeniden gönderilecek ham istek gövdesi (<see cref="HttpRequestMessage.Options"/> anahtarı; K-041 (j)).
+    /// Yalnız <see cref="OutboundHandlerOptions.PreserveRedirectMethod"/> açıkken okunur. Boş değer isteğin gövdesiz
+    /// olduğunu söyler. Guard baytları kopyalamaz ve geç biten bir gönderim onları yanıttan sonra da okuyabilir: bellek
+    /// değiştirilmez ve havuza iade edilmez.
+    /// </summary>
+    public static HttpRequestOptionsKey<ReadOnlyMemory<byte>> ReplayBody { get; } = new("AiConvertor.Outbound.ReplayBody");
+
+    /// <summary>
+    /// <c>true</c> ise isteğin adresi normalleştirilmeden kurulmuştur
+    /// (<see cref="UriCreationOptions.DangerousDisablePathAndQueryCanonicalization"/>; K-042 (m)). Guard yönlendirmenin
+    /// <c>Location</c>'ını da aynı kiple kurar ve bu kipte güvenle kurulamayan yönlendirmeyi izlemez.
+    /// </summary>
+    public static HttpRequestOptionsKey<bool> NonNormalizedUri { get; } = new("AiConvertor.Outbound.NonNormalizedUri");
+
+    /// <summary>
     /// Adresi denetler. Gömülü IPv4 taşıyan IPv6 adreslerinde (IPv4-eşlenmiş, IPv4-uyumlu, NAT64, 6to4) daima
     /// engelli liste ve izin listesi gömülü IPv4'e uygulanır; engel listesi hem özgün adrese hem gömülü IPv4'e
     /// uygulanır.
@@ -121,7 +136,8 @@ public sealed class OutboundGuard
     /// <summary>
     /// Bu guard'dan geçen yeni bir handler döndürür. Proxy, sıkıştırma çözme ve çerez kapalıdır; proxy IP denetimini
     /// atlatamaz. İç handler'ın ayarları dışarıdan değiştirilemez. Yönlendirme iç handler'da değil, guard handler'ının
-    /// döngüsünde ve yalnız aynı origin'e izlenir; yeni host'a DNS sorgusu ve bağlantı yapılmaz. HTTP/3 kapalıdır:
+    /// döngüsünde izlenir: varsayılan olarak yalnız aynı origin'e, <see cref="OutboundHandlerOptions.RedirectOrigins"/>
+    /// yazılmışsa o origin'lere de. İzlenmeyen host'a DNS sorgusu ve bağlantı yapılmaz. HTTP/3 kapalıdır:
     /// 3.0 sürümlü ya da <see cref="HttpVersionPolicy.RequestVersionOrHigher"/> politikalı istek
     /// <see cref="HttpRequestError.VersionNegotiationError"/> ile reddedilir. TLS'te sunucunun göndermediği eksik ara
     /// sertifika ağdan (AIA) indirilmez ve iptal denetimi yapılmaz (K-018). Güven sistem köklerinden ya da
@@ -135,23 +151,45 @@ public sealed class OutboundGuard
     /// sıfırlanan bağlantının hatası da buna dahildir.</item>
     /// <item>AIA indirmesi guard'ın dışından bağlantı kurardı (kör SSRF). Ara sertifikasını göndermeyen sunucuya TLS
     /// bağlantısı kurulamaz.</item>
+    /// <item><see cref="OutboundHandlerOptions.ClientIdentity"/> doluysa handler o istemci sertifikasını sunar ve TLS
+    /// oturumunu sürdürmez (K-041 (c)). Bırakılmış kimlik burada değil istekte reddedilir: iç istisna
+    /// <see cref="OutboundClientIdentityException"/>'dır; DNS sorgusu ve bağlantı yapılmaz.</item>
     /// </list>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Bir seçenek izinli aralığın dışında.</exception>
+    /// <exception cref="ArgumentException">
+    /// <see cref="OutboundHandlerOptions.ClientIdentity"/> ile <see cref="OutboundHandlerOptions.RedirectOrigins"/> birlikte
+    /// verildi; ileti sabittir ve değer içermez.
+    /// </exception>
     public HttpMessageHandler CreateHandler(OutboundHandlerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         ValidateOptions(options);
 
+        // Snapshot doğrulaması bu birleşimi zaten reddeder; buradaki ikinci savunmadır (K-041 (m)). Yönlendirilen origin
+        // istemci sertifikasını isteyebilir ve kimlik üçüncü tarafa sunulurdu.
+        if (options is { ClientIdentity: not null, RedirectOrigins: not null })
+        {
+            throw new ArgumentException("A client identity cannot be combined with redirect origins.", nameof(options));
+        }
+
         var chainPolicy = CreateChainPolicy(options.Truststore);
         var loopbackOpen = _loopbackExempt;
         var inner = CreateInnerHandler((context, ct) => ConnectAsync(context, loopbackOpen, ct), options);
+        var identity = options.ClientIdentity;
         // Ad denetimi SslStream'in varsayılanından gelir; serverAuth EKU'sunu SslStream kendisi ekler.
         inner.SslOptions = new SslClientAuthenticationOptions
         {
-            CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+            // K-030, K-041 (c): Offline iptal verisi indirtmez; yalnız Windows'ta SChannel kimlik bilgisi önbelleğinin
+            // anahtarını sertifikasız handler'larınkinden (NoCheck) ayırır. Sunucu zincirini aşağıdaki politika (NoCheck,
+            // indirme yok) belirler. Mekanizma CreateComponentGuardHandler'da yazılıdır.
+            CertificateRevocationCheckMode = identity is null ? X509RevocationMode.NoCheck : X509RevocationMode.Offline,
             CertificateChainPolicy = chainPolicy,
+            ClientCertificateContext = identity?.Context,
+
+            // Kimlikli bağlantının TLS oturumu sürdürülmez: başka bir bağlantı sertifikalı oturumu devralmasın.
+            AllowTlsResume = identity is null,
         };
 
         // Kestrel istek başlığını UTF-8 çözer, yanıt başlığını ISO-8859-1 yazar (GatewayListenerExtensions): değer iki
@@ -159,7 +197,8 @@ public sealed class OutboundGuard
         inner.RequestHeaderEncodingSelector = static (_, _) => Encoding.UTF8;
         inner.ResponseHeaderEncodingSelector = static (_, _) => Encoding.Latin1;
         return new OutboundGuardHandler(inner, options.MaxAutomaticRedirections,
-            ownedCertificates: [.. chainPolicy.CustomTrustStore, .. chainPolicy.ExtraStore]);
+            ownedCertificates: [.. chainPolicy.CustomTrustStore, .. chainPolicy.ExtraStore], clientIdentity: identity,
+            preserveRedirectMethod: options.PreserveRedirectMethod, redirectOrigins: options.RedirectOrigins);
     }
 
     /// <summary>
@@ -662,13 +701,14 @@ public sealed class OutboundGuard
         inner.SslOptions = new SslClientAuthenticationOptions
         {
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-            // Bağlamlı handler'da değer yalnız SslSessionsCache anahtarını ayırır (T-M9d-02). .NET 10'un Windows katmanı
+            // Bağlamlı handler'da değer yalnız SslSessionsCache anahtarını ayırır (T-M9d-02). Aşağıdaki hata .NET 10.0.15 ve
+            // öncesindedir; 10.0.16'da düzeldi (dotnet/runtime #136622) ve ayrım ikinci savunma olarak kalır. Windows katmanı
             // (SslStream.AcquireClientCredentials, StartMutualAuthAsAnonymous) önbelleği parmak iziyle arar; bulamazsa
             // parmak izini siler ama ClientCertificateContext'i silmez. Sertifikalı kimlik bilgisi böylece parmak izsiz
             // (sertifikasız) anahtarla önbelleğe girer ve sonraki sertifikasız bağlantılar (sabit null, ca, enroll, yerel
             // API) onu bulup sertifikayı sunar; sertifika bırakılınca el sıkışmaları düşer. Anahtarda yalnız "iptal
-            // denetimi NoCheck değil" bilgisi vardır ve ürünün öteki istemcileri NoCheck'tir. Bağlamlı bağlantı da bu kaydı
-            // okumaz (arama parmak iziyledir); her bağlantı kendi kimlik bilgisini kurar. Sunucu zinciri bu değerle
+            // denetimi NoCheck değil" bilgisi vardır ve ürünün sertifikasız istemcileri NoCheck'tir. Bağlamlı bağlantı da bu
+            // kaydı okumaz (arama parmak iziyledir); her bağlantı kendi kimlik bilgisini kurar. Sunucu zinciri bu değerle
             // kurulmaz: CertificateChainPolicy (NoCheck, indirme yok) önceliklidir. Windows'ta değer istemci kimlik
             // bilgisine yalnız OCSP stapling isteğini ekler (SCH_CRED_REVOCATION_CHECK_END_CERT, IGNORE_NO_REVOCATION_CHECK,
             // IGNORE_REVOCATION_OFFLINE); SCH_CRED_MANUAL_CRED_VALIDATION açık olduğu için SChannel zinciri doğrulamaz ve

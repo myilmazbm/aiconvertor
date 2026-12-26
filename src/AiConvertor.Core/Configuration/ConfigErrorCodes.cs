@@ -24,9 +24,6 @@ public static class ConfigErrorCodes
     /// <summary>Proxy kimliği daha önceki bir proxy'de kullanılmış.</summary>
     public const string DuplicateId = "duplicate_id";
 
-    /// <summary>Taban yolu ortamda daha önceki bir proxy'de kullanılmış.</summary>
-    public const string DuplicateBasePath = "duplicate_base_path";
-
     /// <summary>Taban yolu ya da <c>match=path</c> endpoint yolu yol kurallarına uymuyor.</summary>
     public const string InvalidPath = "invalid_path";
 
@@ -59,7 +56,10 @@ public static class ConfigErrorCodes
 
     // --- Upstream dayanıklılığı (M3) ---
 
-    /// <summary>Devre kesici ve pasif sağlık en az iki farklı hedefli upstream'de yapılandırılabilir.</summary>
+    /// <summary>
+    /// Devre kesici ve pasif sağlık en az iki farklı hedefli, <c>sticky_session</c> en az iki farklı primary hedefli
+    /// upstream'de yapılandırılabilir.
+    /// </summary>
     public const string InsufficientTargets = "insufficient_targets";
 
     // --- Politikalar, şablonlar ve değişkenler (M2) ---
@@ -76,10 +76,16 @@ public static class ConfigErrorCodes
     /// <summary><c>global_policies</c> öğesi kök <c>policies</c> listesinde tanımlı değil.</summary>
     public const string UnknownGlobalPolicy = "unknown_global_policy";
 
-    /// <summary>Config değeri ayrılmış ve bu sürümde desteklenmiyor, ör. <c>strict</c> (politika fabrikası).</summary>
+    /// <summary>
+    /// Alan ya da değer şemada tanımlı ama bu sürümde desteklenmiyor: davranışı henüz olmayan snapshot alanı ya da enum
+    /// değeri, ör. <c>condition</c> (doğrulama), ya da ayrılmış config değeri, ör. <c>strict</c> (politika fabrikası).
+    /// </summary>
     public const string UnsupportedValue = "unsupported_value";
 
-    /// <summary>Politika, gateway'in yönettiği bir başlığı değiştirmeye çalışıyor (politika fabrikası).</summary>
+    /// <summary>
+    /// <c>client_route</c> başlık ölçütü yasak bir adı anıyor (doğrulama) ya da politika, gateway'in yönettiği bir
+    /// başlığı değiştirmeye çalışıyor (politika fabrikası).
+    /// </summary>
     public const string ForbiddenHeader = "forbidden_header";
 
     /// <summary>Hata şablonunun sözdizimi geçersiz (doğrulama).</summary>
@@ -88,7 +94,10 @@ public static class ConfigErrorCodes
     /// <summary>Değişken adı ad kuralına uymuyor (doğrulama ve değişken çözümü).</summary>
     public const string InvalidVariable = "invalid_variable";
 
-    /// <summary><c>${VAR}</c> başvurusu tanımlı olmayan bir değişkene yapılıyor (değişken çözümü).</summary>
+    /// <summary>
+    /// <c>${VAR}</c> başvurusu tanımlı olmayan bir değişkene yapılıyor (değişken çözümü) ya da
+    /// <c>sticky_session.signing_key</c>'in andığı değişken tanımlı değil (imza anahtarı denetimi).
+    /// </summary>
     public const string UndefinedVariable = "undefined_variable";
 
     // --- TLS malzemesi ve secret başvuruları (M6b) ---
@@ -109,8 +118,8 @@ public static class ConfigErrorCodes
     public const string UnknownTruststore = "unknown_truststore";
 
     /// <summary>
-    /// Secret başvurusu (keystore <c>private_key</c>, politika <c>client_secret</c>) secret olmayan bir değişkeni anıyor
-    /// (kontrol düzleminin dağıtım denetimi; Core üretmez).
+    /// Secret başvurusu (keystore <c>private_key</c>, politika <c>client_secret</c>, <c>sticky_session.signing_key</c>)
+    /// secret olmayan bir değişkeni anıyor (kontrol düzleminin dağıtım denetimi; Core üretmez).
     /// </summary>
     public const string SecretRequired = "secret_required";
 

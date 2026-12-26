@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using System.Net.Security;
 using System.Text.RegularExpressions;
@@ -22,7 +23,8 @@ namespace AiConvertor.Gateway.Snapshots;
 /// (sayaçlar, eşzamanlılık, hedef sağlığı ve devre kesici, bulkhead ve retry bütçesi, bağlantı profillerinin istemcileri)
 /// burada değil, süreç geneli depolarda tutulur; derleme o depolardaki nesnelere ya da anahtarlara
 /// (<see cref="UpstreamRuntime.ClientKey"/>) başvurur. Sunucu TLS bağlamı derlemede, takastan önce kurulur; sertifika
-/// rotasyonu böylece snapshot takasıyla aynı atomik adımdır (K-031 (e)).
+/// rotasyonu böylece snapshot takasıyla aynı atomik adımdır (K-031 (e)). Upstream istemci kimlikleri de derlemede kurulur
+/// (K-041 (d)).
 /// </summary>
 internal sealed class CompiledSnapshot
 {
@@ -31,6 +33,12 @@ internal sealed class CompiledSnapshot
 
     /// <summary>Sunucu bağlamı kurulamadığında dönen hatanın sabit iletisi.</summary>
     internal const string ServerCertificateFailedMessage = "Server certificate could not be prepared.";
+
+    /// <summary>Upstream istemci kimliği kurulamadığında dönen hatanın sabit iletisi.</summary>
+    internal const string ClientCertificateFailedMessage = "Client certificate could not be prepared.";
+
+    /// <summary>Sticky imza anahtarı okunamadığında dönen hatanın sabit iletisi; anahtar ve değişken adı taşımaz.</summary>
+    internal const string StickySigningKeyFailedMessage = "Sticky session signing key could not be read.";
 
     private static readonly IReadOnlyDictionary<string, CertificateBundle> NoBundles =
         ReadOnlyDictionary<string, CertificateBundle>.Empty;
@@ -49,7 +57,8 @@ internal sealed class CompiledSnapshot
         IReadOnlyDictionary<string, CertificateBundle> truststores,
         IReadOnlyDictionary<string, CertificateBundle> keystoreChains,
         SslStreamCertificateContext? serverCertificateContext,
-        ClientCertificateMode clientCertificateMode)
+        ClientCertificateMode clientCertificateMode,
+        bool hasRawPathRoutes)
     {
         Revision = revision;
         EnvironmentName = environmentName;
@@ -64,6 +73,7 @@ internal sealed class CompiledSnapshot
         KeystoreChains = keystoreChains;
         ServerCertificateContext = serverCertificateContext;
         ClientCertificateMode = clientCertificateMode;
+        HasRawPathRoutes = hasRawPathRoutes;
     }
 
     public long Revision { get; }
@@ -82,6 +92,12 @@ internal sealed class CompiledSnapshot
     internal SnapshotIdentity Identity { get; }
 
     public RouteTable<CompiledRoute> Routes { get; }
+
+    /// <summary>
+    /// En az bir proxy <c>raw_path: true</c> taşıyor (K-042 (k)). False iken kodlanmış ayırıcı ya da yol parametresi taşıyan
+    /// istek rota tablosuna ulaşmadan reddedilir.
+    /// </summary>
+    public bool HasRawPathRoutes { get; }
 
     /// <summary>
     /// Regex rotalarının tam desen metni (<c>^(?:yol)$</c>) → derlenmiş örnek, ordinal; regex rotası yoksa boş. Sonraki
@@ -146,8 +162,8 @@ internal sealed class CompiledSnapshot
         TryCompile(snapshot, policies, new UpstreamStateRegistry(), out compiled, out errors);
 
     /// <summary>
-    /// Sunucu kimliği olmadan derler: <c>server_certificate</c> taşıyan snapshot <c>snapshot_compile_failed</c> ile
-    /// reddedilir.
+    /// Sunucu kimliği ve istemci kimliği kaydı olmadan derler: <c>server_certificate</c> ya da
+    /// <c>client_certificate</c> taşıyan snapshot <c>snapshot_compile_failed</c> ile reddedilir.
     /// </summary>
     public static bool TryCompile(
         ConfigSnapshot snapshot,
@@ -159,10 +175,10 @@ internal sealed class CompiledSnapshot
 
     /// <summary>
     /// Snapshot'ı şu sırayla derler: <c>${VAR}</c> çözümü, Core doğrulaması, fabrika doğrulaması, politika örneklerinin
-    /// kurulması, upstream'ler ve son adım olarak sunucu TLS bağlamı. Bir aşama hata verirse sonrakiler çalışmaz, hatalar
-    /// döner ve false verilir (fail-closed); fabrika doğrulaması hatalıysa hiçbir örnek kurulmaz. Başarıda
-    /// <paramref name="errors"/> boştur. Fabrika istisnaları <c>snapshot_compile_failed</c> hatasına çevrilir;
-    /// doğrulanmış girdide başka istisna beklenmez, beklenmeyen bir istisna çağırana taşınır. Hedef durumları
+    /// kurulması, upstream istemci kimlikleri, upstream'ler ve son adım olarak sunucu TLS bağlamı. Bir aşama hata verirse
+    /// sonrakiler çalışmaz, hatalar döner ve false verilir (fail-closed); fabrika doğrulaması hatalıysa hiçbir örnek
+    /// kurulmaz. Başarıda <paramref name="errors"/> boştur. Fabrika istisnaları <c>snapshot_compile_failed</c> hatasına
+    /// çevrilir; doğrulanmış girdide başka istisna beklenmez, beklenmeyen bir istisna çağırana taşınır. Hedef durumları
     /// <paramref name="upstreamStates"/>'ten alınır; kayda yalnız doğrulanmış snapshot'ın anahtarları eklenir ve takas
     /// edilmeyen derlemenin anahtarları sonraki takasta silinir.
     /// </summary>
@@ -174,6 +190,10 @@ internal sealed class CompiledSnapshot
     /// Etkin snapshot'ın <see cref="RegexPatterns"/>'i; yoksa null. Aynı tam desen metnindeki regex rotası o örneği
     /// kullanır ve derlenmez. Doğrulama bundan bağımsızdır: geçersiz desen yine Core doğrulamasında reddedilir.
     /// </param>
+    /// <param name="clientIdentities">
+    /// <c>connection.client_certificate</c>'in kimliğini kuran ya da yeniden veren kayıt. Kimlik kurulamazsa ya da kayıt
+    /// null ise derleme o alanın yolunda <c>snapshot_compile_failed</c> ile durur ve takas yapılmaz.
+    /// </param>
     public static bool TryCompile(
         ConfigSnapshot snapshot,
         PolicyRegistry policies,
@@ -181,12 +201,32 @@ internal sealed class CompiledSnapshot
         ServerTlsIdentity? serverTls,
         [NotNullWhen(true)] out CompiledSnapshot? compiled,
         out IReadOnlyList<ConfigError> errors,
-        IReadOnlyDictionary<string, Regex>? reusablePatterns = null)
+        IReadOnlyDictionary<string, Regex>? reusablePatterns = null,
+        UpstreamClientIdentities? clientIdentities = null) =>
+        TryCompile(snapshot, policies, upstreamStates, serverTls, out compiled, out errors, reusablePatterns,
+            clientIdentities, out _);
+
+    /// <summary>
+    /// Aynı derleme; başarıda <paramref name="resolvedSnapshot"/> değişkenleri çözülmüş ve doğrulanmış snapshot'tır,
+    /// başarısızlıkta null'dır. Derlenmiş snapshot onu tutmaz: çözülmüş değerler secret taşıyabilir ve başvuru, etkin
+    /// revizyon boyunca ikinci bir yapılandırma kopyasını bellekte bırakırdı (K-040 (i)).
+    /// </summary>
+    internal static bool TryCompile(
+        ConfigSnapshot snapshot,
+        PolicyRegistry policies,
+        UpstreamStateRegistry upstreamStates,
+        ServerTlsIdentity? serverTls,
+        [NotNullWhen(true)] out CompiledSnapshot? compiled,
+        out IReadOnlyList<ConfigError> errors,
+        IReadOnlyDictionary<string, Regex>? reusablePatterns,
+        UpstreamClientIdentities? clientIdentities,
+        [NotNullWhen(true)] out ConfigSnapshot? resolvedSnapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(policies);
         ArgumentNullException.ThrowIfNull(upstreamStates);
         compiled = null;
+        resolvedSnapshot = null;
 
         // İlk üç aşama kontrol düzlemiyle ortak Core hattıdır (K-020); kurulum Gateway'dedir.
         if (!SnapshotCheck.TryValidate(snapshot, policies.GetValidator, out var resolved, out errors))
@@ -205,6 +245,14 @@ internal sealed class CompiledSnapshot
             return false;
         }
 
+        // Sonraki bir adım düşerse kurulan kimlikler kayıtta bekler: aynı malzemenin sonraki derlemesi onları kullanır, ilk
+        // takas kullanılmayanı emekli eder.
+        if (!TryPrepareClientIdentities(resolved, clientIdentities, out var identities, out error))
+        {
+            errors = [error];
+            return false;
+        }
+
         var environment = resolved.Environment;
         var forwarding = new ForwardingSettings(ParseNetworks(environment.TrustedProxies), environment.ForwardedHeader,
             environment.TrustedForwardedHosts);
@@ -212,8 +260,8 @@ internal sealed class CompiledSnapshot
             ParseNetworks(environment.Outbound.Allow), ParseNetworks(environment.Outbound.Deny));
         var errorTemplates = ErrorTemplateSet.Create(resolved.ErrorTemplates);
 
-        // Tanım sırası proxy sırası, sonra endpoint sırasıdır: farklı proxy'lerin eşit öncelikli tanımlarında
-        // snapshot'ta önce gelen kazanır.
+        // Tanım sırası proxy, endpoint ve taban yolu sırasıdır: farklı proxy'lerin eşit öncelikli tanımlarında snapshot'ta
+        // önce gelen kazanır.
         var definitions = new List<RouteDefinition<CompiledRoute>>();
         var patterns = new Dictionary<string, Regex>(StringComparer.Ordinal);
         var upstreams = new UpstreamRuntime[resolved.Proxies.Count];
@@ -221,35 +269,59 @@ internal sealed class CompiledSnapshot
         {
             var proxy = resolved.Proxies[i];
 
-            // Proxy başına tek dengeleyici ve şablon seti: endpoint'ler hedef sırasını paylaşır. Kendi politikası
-            // olmayan endpoint'ler proxy zincirini paylaşır.
-            var upstream = UpstreamRuntime.Create(proxy.Id, proxy.Upstream, upstreamStates, truststores);
+            // Anahtarın varlığını ve uzunluğunu Core doğrulaması denetler; yine de okunamazsa çerezsiz upstream kurulmaz
+            // (fail-closed).
+            string? signingKey = null;
+            if (proxy.Upstream.StickySession is { Type: not StickySessionType.IpHash } sticky
+                && !SecretReferences.TryGetStickySigningKey(resolved, sticky, out signingKey))
+            {
+                errors = [new ConfigError(
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"$.proxies[{i}].upstream.sticky_session.signing_key"),
+                    ConfigErrorCodes.SnapshotCompileFailed, StickySigningKeyFailedMessage)];
+                return false;
+            }
+
+            // Proxy başına tek dengeleyici, sticky çerezi ve şablon seti: endpoint'ler hedef sırasını paylaşır. Kendi
+            // politikası olmayan endpoint'ler proxy zincirini paylaşır.
+            var upstream = UpstreamRuntime.Create(environment.Name, proxy.Id, proxy.Upstream, upstreamStates,
+                truststores, clientIdentities: identities, stickySigningKey: signingKey);
             upstreams[i] = upstream;
             var proxyTemplates = ErrorTemplateSet.Create(proxy.ErrorTemplates, errorTemplates);
             var proxyChain = PolicyChain.Create(levels[i].Proxy, []);
             TimeSpan? deadline = proxy.DeadlineSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null;
+            TimeSpan? streamIdleTimeout = proxy.Upstream.Connection?.StreamIdleTimeoutSeconds is { } idleSeconds
+                ? TimeSpan.FromSeconds(idleSeconds)
+                : null;
             var errorCondition = ErrorCondition.Create(proxy.ErrorHandling);
+            var basePaths = EndpointRoute.BasePaths(proxy);
+            var hosts = proxy.ClientRoute?.Hosts ?? [];
+            var headers = proxy.ClientRoute?.Headers ?? [];
             for (var k = 0; k < proxy.Endpoints.Count; k++)
             {
                 var endpoint = proxy.Endpoints[k];
                 var endpointLevel = levels[i].Endpoints[k];
                 var chain = endpointLevel.Count == 0 ? proxyChain : PolicyChain.Create(levels[i].Proxy, endpointLevel);
                 var timeout = TimeSpan.FromSeconds(endpoint.TimeoutSeconds ?? proxy.TimeoutSeconds);
-                var route = new CompiledRoute(proxy.Id, proxy.BasePath, resolved.Revision, timeout, upstream, chain,
-                    proxyTemplates, proxy.Name, deadline, errorCondition);
-                var definition = RoutePatterns.Create(proxy.BasePath, endpoint, route, reusablePatterns);
-                if (definition.Pattern is { } pattern)
-                {
-                    // Regex.ToString() kurucuya verilen tam desen metnidir; aynı metnin ilk örneği tutulur.
-                    patterns.TryAdd(pattern.ToString(), pattern);
-                }
 
-                definitions.Add(definition);
+                // Zincir ve upstream paylaşılır: hız sınırı, kota ve devre durumu taban yoluna göre bölünmez.
+                foreach (var basePath in basePaths)
+                {
+                    var route = new CompiledRoute(proxy.Id, basePath, resolved.Revision, timeout, upstream, chain,
+                        proxyTemplates, proxy.Name, deadline, errorCondition, streamIdleTimeout, proxy.RawPath,
+                        proxy.Upstream.QueryEncoding);
+                    definitions.Add(RoutePatterns.Create(basePath, endpoint, route, reusablePatterns, patterns) with
+                    {
+                        Hosts = hosts,
+                        Headers = headers,
+                    });
+                }
             }
         }
 
         // Son adım: bağlam kurulduktan sonra derleme başarısız olamaz. Kurulan bağlam ya bu snapshot'la etkinleşir ya da
-        // kimlik onu sonraki takasta emekliye ayırır.
+        // kimlik onu sonraki takasta emekliye ayırır. Bu adımın kendisi düşebilir; yukarıda hazırlanan upstream istemci
+        // kimlikleri o durumda kayıtta beklemede kalır.
         SslStreamCertificateContext? serverContext = null;
         if (tlsSettings?.ServerCertificate is { } serverKeystore
             && !TryPrepareServer(resolved, tlsSettings, serverKeystore, serverTls, out serverContext))
@@ -263,7 +335,9 @@ internal sealed class CompiledSnapshot
             resolved.Revision, environment.Name, RouteTable<CompiledRoute>.Build(definitions),
             patterns.Count == 0 ? NoPatterns : new ReadOnlyDictionary<string, Regex>(patterns),
             Array.AsReadOnly(upstreams), forwarding, outboundRules, errorTemplates, truststores, keystoreChains,
-            serverContext, tlsSettings?.ClientCertificateMode ?? ClientCertificateMode.None);
+            serverContext, tlsSettings?.ClientCertificateMode ?? ClientCertificateMode.None,
+            hasRawPathRoutes: resolved.Proxies.Any(proxy => proxy.RawPath));
+        resolvedSnapshot = resolved;
         return true;
     }
 
@@ -317,6 +391,40 @@ internal sealed class CompiledSnapshot
 
         return serverTls.TryPrepare(keystore.CertificateChain, privateKeyPem, resolved.Revision,
             resolved.Environment.Name, out context);
+    }
+
+    // Keystore adı → kimlik, ordinal. Aynı keystore'u anan proxy'ler tek kimliği paylaşır; hata ilk anan proxy'nin
+    // yolundadır.
+    private static bool TryPrepareClientIdentities(ConfigSnapshot resolved, UpstreamClientIdentities? registry,
+        out Dictionary<string, OutboundClientIdentity> identities, [NotNullWhen(false)] out ConfigError? error)
+    {
+        identities = new Dictionary<string, OutboundClientIdentity>(StringComparer.Ordinal);
+        for (var i = 0; i < resolved.Proxies.Count; i++)
+        {
+            if (resolved.Proxies[i].Upstream.Connection?.ClientCertificate is not { } keystoreName
+                || identities.ContainsKey(keystoreName))
+            {
+                continue;
+            }
+
+            if (registry is null
+                || resolved.Environment.Tls is not { } tls
+                || !tls.Keystores.TryGetValue(keystoreName, out var keystore)
+                || !SecretReferences.TryGetPrivateKeyPem(resolved, keystoreName, out var privateKeyPem)
+                || !registry.TryPrepare(keystore.CertificateChain, privateKeyPem, resolved.Revision,
+                    resolved.Environment.Name, out var identity))
+            {
+                error = new ConfigError(
+                    string.Create(CultureInfo.InvariantCulture, $"$.proxies[{i}].upstream.connection.client_certificate"),
+                    ConfigErrorCodes.SnapshotCompileFailed, ClientCertificateFailedMessage);
+                return false;
+            }
+
+            identities.Add(keystoreName, identity);
+        }
+
+        error = null;
+        return true;
     }
 
     private static IReadOnlyList<IPNetwork> ParseNetworks(IReadOnlyList<string> entries)

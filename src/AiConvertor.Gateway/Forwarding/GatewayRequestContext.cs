@@ -25,6 +25,10 @@ internal sealed class GatewayRequestContext
     private Upstreams.ProxyUpstreamState? _upstreamSlot;
     private int _upstreamSlotHeld;
 
+    // Süren denemenin tuttuğu bağlantı kapısı; tutmuyorsa null. Kapıyı yanıt ön okuması erken, deneme döngüsü deneme
+    // sonunda bırakır; takas Release'in tam bir kez çağrılmasını sağlar.
+    private Upstreams.ConnectionGate? _connection;
+
     private GatewayRequestContext(string correlationId, string traceParent, string? traceState, IPAddress? peerIp,
         ClientAddress address, string forwardedProto, string forwardedHost)
     {
@@ -69,6 +73,20 @@ internal sealed class GatewayRequestContext
     public string UpstreamPath { get; set; } = "";
 
     /// <summary>
+    /// Backend'e bayt eşit iletilecek yol (K-042 (k)): istemcinin yazdığı yoldan taban yolu atılmış kısım. Yalnız
+    /// <c>raw_path: true</c> rotada, rota kararı sırasında yazılır; bütün denemeler aynı değeri kullanır. Null ise
+    /// <see cref="UpstreamPath"/> iletilir.
+    /// </summary>
+    public string? RawUpstreamPath { get; set; }
+
+    /// <summary>
+    /// Rotanın sorgu kipiyle yazılmış ve backend'e bayt eşit iletilecek sorgu (<see cref="QueryEncoding"/>), <c>?</c>
+    /// dahil; sorgu yoksa boş (K-042 (n)). Politikaların istek aşamasından sonra bir kez yazılır; bütün denemeler aynı
+    /// değeri kullanır. Null ise sorgu bugünkü biçimiyle iletilir.
+    /// </summary>
+    public string? EncodedQuery { get; set; }
+
+    /// <summary>
     /// İstemciye yazılan Gateway ya da politika hata yanıtının kodu (ör. <c>ERR-501</c>); son hazırlanan yanıtınkidir.
     /// Tek yazım yeri <see cref="GatewayErrorWriter.Prepare"/>'dir. Upstream'in kendi yanıtında null'dır. Trafik logu
     /// okur.
@@ -80,6 +98,19 @@ internal sealed class GatewayRequestContext
     /// ve yanıt aşamalarını buradan çalıştırır.
     /// </summary>
     public PolicyExecution? Policies { get; set; }
+
+    /// <summary>
+    /// Rota yönlendirmede metodu ve gövdeyi korur (<c>redirect_preserve_method</c>, K-041 (j)): gövde ham okunur ve
+    /// <see cref="RawBody"/>'de saklanır. Rota bulununca, politikalardan önce atanır.
+    /// </summary>
+    public bool KeepsRawBody { get; set; }
+
+    /// <summary>
+    /// İstemcinin gönderdiği ham gövde (<c>Content-Encoding</c>'i açılmamış); null "okunmadı", boş değer "gövde yok"
+    /// demektir. Yalnız <see cref="KeepsRawBody"/> açıkken yazılır. Dizi havuza dönmez: yönlendirmeyi izleyen guard onu
+    /// yanıttan sonra da okuyabilir (<see cref="AiConvertor.Core.Outbound.OutboundGuard.ReplayBody"/>).
+    /// </summary>
+    public ReadOnlyMemory<byte>? RawBody { get; set; }
 
     /// <summary>
     /// İsteğin iz kaydı (K-036 (e)); yalnız izleme açıkken ve rota süzgece uyuyorsa rota bulunduktan sonra atanır.
@@ -120,11 +151,33 @@ internal sealed class GatewayRequestContext
     public int AcceptedStatus { get; set; }
 
     /// <summary>
+    /// Kabul edilen yanıtın akış sınıfı (K-042 (j)); transformer yazar. <see cref="ResponseStreamClass.None"/> değilse
+    /// istek yeniden denenmez ve yanıt ön okunmaz.
+    /// </summary>
+    public ResponseStreamClass StreamClass { get; set; }
+
+    /// <summary>
+    /// SSE gövdesini <see cref="StreamingBodyCopier"/> kopyaladıysa sonucu; gövdeyi YARP kopyaladıysa null. Transformer
+    /// yazar, deneme döngüsü sınıflandırır.
+    /// </summary>
+    public StreamingCopyOutcome? StreamCopy { get; set; }
+
+    /// <summary>
     /// Akışlı gövdenin sarmalayıcısı: okunmaya başlandığını izler ve ilk okumada <see cref="Deadline"/>'ı kapatır.
-    /// Deadline'ı olan ya da yeniden deneyebilen rotada, yanıt ön okuması açıkken her rotada tamponlanmamış gövdede
-    /// kurulur; diğer durumlarda null'dır.
+    /// Deadline'ı olan ya da yeniden deneyebilen rotada, yanıt ön okuması açıkken ya da rotada
+    /// <c>stream_idle_timeout_seconds</c> yazılmışken her tamponlanmamış gövdede kurulur; diğer durumlarda null'dır.
+    /// <see cref="KeepsRawBody"/> rotasında gövde daima tamponludur.
     /// </summary>
     public ReplayGuardStream? ReplayGuard { get; set; }
+
+    /// <summary>
+    /// İstekteki geçerli sticky çerezinin gösterdiği primary indeksi (K-042 (c)); yoksa -1. UpstreamForwarder ilk denemeden
+    /// önce bir kez yazar; bütün denemeler ve <c>Set-Cookie</c> kararı aynı değeri kullanır.
+    /// </summary>
+    public int StickyTarget { get; set; } = -1;
+
+    /// <summary>Geçerli sticky çerezinin bitişi; yalnız <see cref="StickyTarget"/> negatif değilken anlamlıdır.</summary>
+    public DateTimeOffset StickyExpiresAt { get; set; }
 
     /// <summary>Son primary denemesinin dengeleyici indeksi; yeni primary denemesi onu atlar. Yoksa -1.</summary>
     public int LastPrimaryIndex { get; set; } = -1;
@@ -163,14 +216,34 @@ internal sealed class GatewayRequestContext
     }
 
     /// <summary>
-    /// Tutulan yuvayı bırakır (<see cref="Upstreams.ProxyUpstreamState.Exit"/>). İdempotenttir: yanıt ön okuması ve
-    /// middleware'in son bloğu ikisi de çağırır, Exit tam bir kez çalışır. Yuva tutulmuyorsa hiçbir şey yapmaz.
+    /// Tutulan yuvayı (<see cref="Upstreams.ProxyUpstreamState.Exit"/>) ve bağlantı kapısını
+    /// (<see cref="ReleaseConnection"/>) bırakır. İdempotenttir: yanıt ön okuması ve middleware'in son bloğu ikisi de
+    /// çağırır, Exit tam bir kez çalışır. Yuva tutulmuyorsa yalnız kapı bırakılır.
     /// </summary>
     internal void ReleaseUpstreamSlot()
     {
+        ReleaseConnection();
         if (Interlocked.Exchange(ref _upstreamSlotHeld, 0) == 1)
         {
             _upstreamSlot!.Exit();
+        }
+    }
+
+    /// <summary>
+    /// <see cref="Upstreams.ConnectionGate.AcquireAsync"/>'in <c>true</c> dönüşünden hemen sonra çağrılır: kapıdaki yer bu
+    /// bağlamla tutulur ve <see cref="ReleaseConnection"/> ile bırakılır. Ayırma yapmaz.
+    /// </summary>
+    internal void HoldConnection(Upstreams.ConnectionGate gate) => Volatile.Write(ref _connection, gate);
+
+    /// <summary>
+    /// Kapıda tutulan yeri bırakır. İdempotenttir: her <see cref="HoldConnection"/> için Release tam bir kez çalışır. Yer
+    /// tutulmuyorsa (ör. <c>max_connections</c> yazılmamış) işi tek okumadır.
+    /// </summary>
+    internal void ReleaseConnection()
+    {
+        if (Volatile.Read(ref _connection) is not null)
+        {
+            Interlocked.Exchange(ref _connection, null)?.Release();
         }
     }
 

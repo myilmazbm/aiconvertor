@@ -15,7 +15,8 @@ namespace AiConvertor.Gateway.Forwarding;
 /// <list type="number">
 /// <item>Koşullar: istek bulkhead yuvasını tutar; proxy'nin uçuş sayısı (bu istek dahil) ≥ ⌈<c>max_concurrent_requests</c>
 /// / 2⌉; <c>Content-Length</c> 1 … <see cref="MaxBodyBytes"/>; yöntem HEAD değil; durum 1xx, 204, 304 değil;
-/// yükseltme isteği değil; istek gövdesi yok ya da bitti (<see cref="RequestBodyEnded"/>; 9cG-2);
+/// yükseltme isteği değil; akış sınıfı yok (SSE ve indirme ön okunmaz; K-042 (j)); istek gövdesi yok ya da bitti
+/// (<see cref="RequestBodyEnded"/>; 9cG-2);
 /// <see cref="ReadAheadBudget"/>'ten <see cref="CostOf"/> kadar ayırma başarılı. Gövdesi süren istekte (ör. HTTP/2
 /// duplex) yanıt akışlıdır ve yuva iletim sonunda bırakılır: upstream gövdeyi almayı sürdürür.</item>
 /// <item>YARP'ın ilk okuması: başlıklar <see cref="HttpResponse.StartAsync"/> ile gider; upstream gövdesi
@@ -109,6 +110,7 @@ internal sealed class ResponseReadAhead : HttpContent
         // Ucuz koşul önce: olağan yükte (eşiğin altında) iş bir okuma ve karşılaştırmadır.
         if (context.UpstreamSlot is not { } proxy
             || context.Route is not { } route
+            || context.StreamClass != ResponseStreamClass.None
             || proxy.InFlight < ThresholdOf(route.Upstream.MaxConcurrentRequests))
         {
             return null;
@@ -155,8 +157,8 @@ internal sealed class ResponseReadAhead : HttpContent
     /// <summary>
     /// İstek gövdesi yok ya da bitti (Karar 5, 9cG-2): sunucu gövdesiz isteği bildirdi
     /// (<see cref="IHttpRequestBodyDetectionFeature.CanHaveBody"/> false) ya da <c>Content-Length</c> 0; gövde
-    /// tamponlandı (konumlanabilir akış: politika onu sonuna dek okudu); ya da akışlı gövdenin sonu okundu
-    /// (<see cref="ReplayGuardStream.Ended"/>). Ayırma yapmaz.
+    /// tamponlandı (konumlanabilir akış: politika ya da gateway'in ham gövde okuması onu sonuna dek okudu; K-041 (j)); ya
+    /// da akışlı gövdenin sonu okundu (<see cref="ReplayGuardStream.Ended"/>). Ayırma yapmaz.
     /// </summary>
     internal static bool RequestBodyEnded(HttpContext httpContext, GatewayRequestContext context)
     {

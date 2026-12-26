@@ -325,6 +325,9 @@ internal sealed class EnvironmentEndpoints(
 /// <summary>Yapılandırma kaynaklarının ortak yanıt kuralları: If-Match sonucu ve ETag'li JSON gövde.</summary>
 internal static class ResourceResponses
 {
+    /// <summary><see cref="WriteSlicedAsync"/> diliminin en büyük boyutu (64 KiB).</summary>
+    internal const int SliceBytes = 64 * 1024;
+
     private const string JsonContentType = "application/json; charset=utf-8";
 
     /// <summary>Eşleşmeyen If-Match'i hataya çevirir: yoksa 428 ERR-606, farklıysa 412 ERR-605.</summary>
@@ -342,15 +345,36 @@ internal static class ResourceResponses
     /// <summary>Durumu, verilmişse <c>ETag</c>'i ve JSON gövdeyi yazar.</summary>
     public static Task WriteAsync(HttpContext context, int status, long? version, byte[] body)
     {
-        var response = context.Response;
-        response.StatusCode = status;
         if (version is { } value)
         {
-            response.Headers.ETag = EntityTag.Format(value);
+            context.Response.Headers.ETag = EntityTag.Format(value);
         }
 
+        return StartJson(context, status, body).WriteAsync(body, context.RequestAborted).AsTask();
+    }
+
+    /// <summary>
+    /// Durumu ve JSON gövdeyi en çok <see cref="SliceBytes"/> baytlık dilimlerle, her dilimi bekleyerek yazar. Büyük ve
+    /// paylaşılan gövde içindir: sunucu tek yazımın tamamını bağlantının arabelleğine kopyalar; dilimle, yavaş okunan
+    /// bağlantı gövdenin kopyasını değil bir dilimi tutar.
+    /// </summary>
+    public static async Task WriteSlicedAsync(HttpContext context, int status, byte[] body)
+    {
+        var stream = StartJson(context, status, body);
+        for (var offset = 0; offset < body.Length; offset += SliceBytes)
+        {
+            await stream.WriteAsync(body.AsMemory(offset, Math.Min(SliceBytes, body.Length - offset)),
+                context.RequestAborted);
+        }
+    }
+
+    // Durum ve gövde başlıkları; iki yazım biçiminde aynıdır. Yanıtın gövde akışı döner.
+    private static Stream StartJson(HttpContext context, int status, byte[] body)
+    {
+        var response = context.Response;
+        response.StatusCode = status;
         response.ContentType = JsonContentType;
         response.ContentLength = body.Length;
-        return response.Body.WriteAsync(body, context.RequestAborted).AsTask();
+        return response.Body;
     }
 }

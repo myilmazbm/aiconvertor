@@ -18,6 +18,7 @@ internal static class DraftValidation
     internal const string PoliciesPrefix = "$.policies";
     internal const string ProxyPrefix = "$.proxies[0]";
 
+    private const string ClientCertificatePath = "$.upstream.connection.client_certificate";
     private const string Root = "$";
     private const string VariableStart = "${";
 
@@ -58,32 +59,49 @@ internal static class DraftValidation
 
     /// <summary>
     /// Proxy taslağını nötr ortamda ve mevcut global politikalarla denetler; yollar taslağın köküne görelidir. Global
-    /// politika listesinin kendi hataları sonuca girmez. <c>client_secret</c> şekli de denetlenir. Ortama bağlı iki kural
-    /// dağıtıma ertelenir: URL'si <c>${</c> içeren hedefin <c>invalid_url</c> hatası (değişken ortamda çözülür) ve
-    /// <c>unknown_truststore</c> (ortamın truststore'ları dağıtımda bilinir).
+    /// politika listesinin kendi hataları sonuca girmez. <c>client_secret</c> şekli de denetlenir. Ortama bağlı kurallar
+    /// dağıtıma ertelenir:
+    /// <list type="bullet">
+    /// <item>değişken ortamda çözülür: <c>${</c> içeren <c>client_route.hosts</c> öğesinin <c>invalid_value</c> hatası;
+    /// <c>${</c> içeren hedef URL'sinin ve <c>connection.redirect_origins</c> öğesinin <c>invalid_url</c> hatası;</item>
+    /// <item>ortamın TLS malzemesi dağıtımda bilinir: <c>unknown_truststore</c> ve <c>connection.client_certificate</c>'in
+    /// <c>unknown_keystore</c> hatası (K-041 (n)).</item>
+    /// </list>
+    /// <c>client_certificate</c> tek hata üretir ve önce adı denetler; nötr ortamda ad hep bilinmeyendir. Bu yüzden alanın
+    /// hedef şeması ve EKU ihlalleri de yalnız dağıtımda görünür.
     /// </summary>
     public static IReadOnlyList<ProblemError> ValidateProxy(ApiProxy proxy, IReadOnlyList<PolicyDefinition> globalPolicies)
     {
         ArgumentNullException.ThrowIfNull(proxy);
         ArgumentNullException.ThrowIfNull(globalPolicies);
-        var errors = SelectDeferred(Probe(NeutralEnvironment) with { Policies = globalPolicies, Proxies = [proxy] },
-            ProxyPrefix);
+        var probe = Probe(NeutralEnvironment) with { Policies = globalPolicies, Proxies = [WithNeutralHosts(proxy)] };
+        var errors = SelectDeferred(probe, ProxyPrefix);
 
+        // Kod ve yol birlikte eşleşir (demetin dize eşitliği ordinaldir): aynı yoldaki başka hata ve aynı kodun başka
+        // yoldaki hatası kalır.
+        HashSet<(string Code, string Path)> deferred = [(ConfigErrorCodes.UnknownKeystore, ClientCertificatePath)];
         var targets = proxy.Upstream.Targets;
-        HashSet<string>? deferred = null;
         for (var k = 0; k < targets.Count; k++)
         {
-            if (targets[k].Url.Contains(VariableStart, StringComparison.Ordinal))
+            if (HasVariable(targets[k].Url))
             {
-                (deferred ??= new HashSet<string>(StringComparer.Ordinal)).Add(
-                    string.Create(CultureInfo.InvariantCulture, $"$.upstream.targets[{k}].url"));
+                deferred.Add((ConfigErrorCodes.InvalidUrl,
+                    string.Create(CultureInfo.InvariantCulture, $"$.upstream.targets[{k}].url")));
             }
         }
 
-        return deferred is null
-            ? errors
-            : errors.Where(e => !(string.Equals(e.Code, ConfigErrorCodes.InvalidUrl, StringComparison.Ordinal)
-                && deferred.Contains(e.Path))).ToList();
+        var origins = proxy.Upstream.Connection?.RedirectOrigins ?? [];
+        for (var k = 0; k < origins.Count; k++)
+        {
+            if (HasVariable(origins[k]))
+            {
+                deferred.Add((ConfigErrorCodes.InvalidUrl,
+                    string.Create(CultureInfo.InvariantCulture, $"$.upstream.connection.redirect_origins[{k}]")));
+            }
+        }
+
+        errors.RemoveAll(e => deferred.Contains((e.Code, e.Path)));
+        return errors;
     }
 
     /// <summary>Önekin hatalarını, yolları parçanın köküne çevrilmiş olarak ve belge sırasıyla döndürür.</summary>
@@ -136,6 +154,24 @@ internal static class DraftValidation
         errors.AddRange(Select(SecretReferences.ValidateShapes(probe), prefix));
         return errors;
     }
+
+    // "${" içeren host yer tutucuyla denetlenir: çözülmemiş metin host biçiminde değildir ve invalid_value alırdı. Öğe
+    // silinmez, çünkü öteki öğelerin yolu kayardı. ".invalid" ayrılmış bir üst düzey addır (RFC 2606); kullanıcının
+    // host'uyla yinelenmez.
+    private static ApiProxy WithNeutralHosts(ApiProxy proxy) =>
+        proxy.ClientRoute is { } clientRoute && clientRoute.Hosts.Any(HasVariable)
+            ? proxy with
+            {
+                ClientRoute = clientRoute with
+                {
+                    Hosts = [.. clientRoute.Hosts.Select((host, k) => HasVariable(host)
+                        ? string.Create(CultureInfo.InvariantCulture, $"host-{k}.draft.invalid")
+                        : host)],
+                },
+            }
+            : proxy;
+
+    private static bool HasVariable(string text) => text.Contains(VariableStart, StringComparison.Ordinal);
 
     private static ConfigSnapshot Probe(EnvironmentDefinition environment) => new()
     {

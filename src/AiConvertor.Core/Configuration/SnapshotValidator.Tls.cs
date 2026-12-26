@@ -23,23 +23,23 @@ public static partial class SnapshotValidator
         "Truststore must name a truststore defined in environment.tls.truststores.";
     private const string RootlessTruststoreMessage = "Policy truststore must contain a self-signed root certificate.";
 
-    private static readonly IReadOnlyDictionary<string, string> NoTruststores = ReadOnlyDictionary<string, string>.Empty;
     private static readonly IReadOnlySet<string> NoNames = FrozenSet<string>.Empty;
 
-    // Ortamdaki truststore adları; tls yoksa boş. Varlık denetimi tüm tanımlara bakar: sayı ya da ad hatalı sözlük,
-    // başvurularda ikinci hata üretmez. Kök kuralı yalnız değeri denetlenip geçerli bulunan truststore'lara bakar.
-    private static TruststoreNames TruststoresOf(EnvironmentDefinition environment, IReadOnlySet<string> rootless) =>
-        new(environment.Tls?.Truststores ?? NoTruststores, rootless);
+    private static readonly TlsNames NoTls = new(
+        new TruststoreNames(ReadOnlyDictionary<string, string>.Empty, NoNames),
+        new KeystoreNames(ReadOnlyDictionary<string, KeystoreSettings>.Empty, NoNames));
 
-    // Dönen küme kökü olmayan geçerli truststore'ların adlarıdır (bkz. ValidateTruststores); tls yoksa boş.
-    private static IReadOnlySet<string> ValidateTls(TlsSettings? tls, List<ConfigError> errors)
+    // Dönen değer proxy ve politika başvurularının kurallarının girdisidir; tls yoksa boş. Varlık denetimi tüm tanımlara
+    // bakar: sayı ya da ad hatalı sözlük, başvurularda ikinci hata üretmez. Kök ve EKU kuralları yalnız değeri denetlenip
+    // geçerli bulunan girdilere bakar.
+    private static TlsNames ValidateTls(TlsSettings? tls, List<ConfigError> errors)
     {
         if (tls is null)
         {
-            return NoNames;
+            return NoTls;
         }
 
-        var serverAuth = ValidateKeystores(tls.Keystores, tls.ServerCertificate, errors);
+        var serverAuth = ValidateKeystores(tls.Keystores, tls.ServerCertificate, out var withoutClientAuth, errors);
         var rootless = ValidateTruststores(tls.Truststores, errors);
         if (tls.ServerCertificate is { } name)
         {
@@ -56,15 +56,18 @@ public static partial class SnapshotValidator
             }
         }
 
-        return rootless;
+        return new TlsNames(new(tls.Truststores, rootless), new(tls.Keystores, withoutClientAuth));
     }
 
     // Dönen değer server_certificate'in andığı keystore'un yaprağı serverAuth'a izin veriyorsa true, vermiyorsa false;
-    // keystore yoksa ya da zinciri hatalıysa (hatası raporlanmıştır) null.
+    // keystore yoksa ya da zinciri hatalıysa (hatası raporlanmıştır) null. withoutClientAuth, zinciri geçerli olup yaprağı
+    // clientAuth'a izin vermeyen keystore'ların adlarıdır (client_certificate'in EKU kuralı, K-041).
     private static bool? ValidateKeystores(
-        IReadOnlyDictionary<string, KeystoreSettings> keystores, string? serverCertificate, List<ConfigError> errors)
+        IReadOnlyDictionary<string, KeystoreSettings> keystores, string? serverCertificate,
+        out IReadOnlySet<string> withoutClientAuth, List<ConfigError> errors)
     {
         const string Path = TlsPath + ".keystores";
+        withoutClientAuth = NoNames;
         if (keystores.Count > MaxTlsEntryCount)
         {
             Add(errors, Path, ConfigErrorCodes.OutOfRange, "Keystores must have at most 16 entries.");
@@ -78,6 +81,7 @@ public static partial class SnapshotValidator
         }
 
         bool? serverAuth = null;
+        HashSet<string>? serverOnly = null;
         foreach (var (name, keystore) in keystores)
         {
             if (!IsIdentifier(name))
@@ -86,14 +90,21 @@ public static partial class SnapshotValidator
             }
 
             var itemPath = Path + "." + name;
-            var isServer = string.Equals(name, serverCertificate, StringComparison.Ordinal);
-            if (!IsValidChain(keystore.CertificateChain, isServer, out var allowsServerAuth))
+            if (!IsValidChain(keystore.CertificateChain, out var allowsServerAuth, out var allowsClientAuth))
             {
                 Add(errors, itemPath + ".certificate_chain", ConfigErrorCodes.InvalidCertificate, ChainMessage);
             }
-            else if (isServer)
+            else
             {
-                serverAuth = allowsServerAuth;
+                if (string.Equals(name, serverCertificate, StringComparison.Ordinal))
+                {
+                    serverAuth = allowsServerAuth;
+                }
+
+                if (!allowsClientAuth)
+                {
+                    (serverOnly ??= new HashSet<string>(StringComparer.Ordinal)).Add(name);
+                }
             }
 
             if (!SecretReferences.TryParseReference(keystore.PrivateKey, out _))
@@ -103,6 +114,7 @@ public static partial class SnapshotValidator
             }
         }
 
+        withoutClientAuth = serverOnly ?? NoNames;
         return serverAuth;
     }
 
@@ -162,9 +174,7 @@ public static partial class SnapshotValidator
         {
             Add(errors, truststorePath, ConfigErrorCodes.UnknownTruststore, UnknownTruststoreMessage);
         }
-        else if (IsValidTargetCount(upstream.Targets)
-            && upstream.Targets.All(t => IsValidUrl(t.Url))
-            && !upstream.Targets.All(t => IsHttps(t.Url)))
+        else if (AllTargetsAreHttps(upstream.Targets) == false)
         {
             Add(errors, truststorePath, ConfigErrorCodes.InvalidValue, "truststore requires https targets.");
         }
@@ -193,11 +203,12 @@ public static partial class SnapshotValidator
         }
     }
 
-    // Zincir 1–8 sertifikadır, ilki yapraktır ve hiçbiri zayıf değildir. serverAuth yalnız istendiğinde hesaplanır:
-    // yaprakta EKU uzantısı varsa serverAuth içermelidir (CertificateUsages.AllowsServerAuth).
-    private static bool IsValidChain(string pem, bool checkServerAuth, out bool allowsServerAuth)
+    // Zincir 1–8 sertifikadır, ilki yapraktır ve hiçbiri zayıf değildir. EKU bilgisi yalnız zincir geçerliyse anlamlıdır
+    // (CertificateUsages).
+    private static bool IsValidChain(string pem, out bool allowsServerAuth, out bool allowsClientAuth)
     {
         allowsServerAuth = false;
+        allowsClientAuth = false;
         if (!CertificateBundle.TryParse(pem, ServerCertificateMaterial.MaxChainCertificates, out var bundle))
         {
             return false;
@@ -212,7 +223,8 @@ public static partial class SnapshotValidator
                 return false;
             }
 
-            allowsServerAuth = checkServerAuth && CertificateUsages.AllowsServerAuth(leaf);
+            allowsServerAuth = CertificateUsages.AllowsServerAuth(leaf);
+            allowsClientAuth = CertificateUsages.AllowsClientAuth(leaf);
             return true;
         }
         finally
@@ -258,4 +270,10 @@ public static partial class SnapshotValidator
 
     // Politika başvurularının gördüğü truststore bilgisi: Defined varlık kuralının, Rootless kök kuralının girdisidir.
     private readonly record struct TruststoreNames(IReadOnlyDictionary<string, string> Defined, IReadOnlySet<string> Rootless);
+
+    // client_certificate'in gördüğü keystore bilgisi: Defined varlık kuralının, WithoutClientAuth EKU kuralının girdisidir.
+    private readonly record struct KeystoreNames(
+        IReadOnlyDictionary<string, KeystoreSettings> Defined, IReadOnlySet<string> WithoutClientAuth);
+
+    private readonly record struct TlsNames(TruststoreNames Truststores, KeystoreNames Keystores);
 }

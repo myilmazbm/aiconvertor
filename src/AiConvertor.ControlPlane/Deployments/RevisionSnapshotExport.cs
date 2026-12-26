@@ -14,9 +14,14 @@ namespace AiConvertor.ControlPlane.Deployment;
 /// <c>admin</c>; docs/yonetim-api.md "Etkin dağıtım ve revizyon geçmişi", K-025). Gövde, revizyon içeriğinin
 /// <see cref="SnapshotSerializer"/> ile kanonik JSON'udur; <c>variables</c> değerleri fail-closed, proxy key özetleri
 /// daima maskelenir (<see cref="Mask"/>). <c>${…}</c> başvuruları çözülmez. Okuma olduğu için audit yazılmaz; ETag yoktur.
+/// Aynı anda tek dışa aktarım üretilir (<see cref="ActiveRevisionGate"/>).
 /// </summary>
 internal sealed class RevisionSnapshotExport(
-    IConfigStore store, EnvironmentRevisions revisions, RevisionCodec codec, VariableStore variables)
+    IConfigStore store,
+    EnvironmentRevisions revisions,
+    RevisionCodec codec,
+    VariableStore variables,
+    ActiveRevisionGate gate)
 {
     /// <summary>Gösterilmeyen değerin yerine yazılan metin.</summary>
     internal const string MaskedValue = "***";
@@ -41,8 +46,10 @@ internal sealed class RevisionSnapshotExport(
     /// <see cref="Mask"/>'te işlenir.
     /// </summary>
     /// <remarks>
-    /// Tablo elle yazılır; her alan bir kez gözden geçirilmiştir. Snapshot'ta değişken yalnız politika config'lerinin dize
-    /// değerlerinde ve hedef URL'lerinde çözülür, değer de yalnız <c>variables</c>'ta durur; öteki alanlar çözülmemiş
+    /// Tablo elle yazılır; her alan bir kez gözden geçirilmiştir. Snapshot'ta değişken yalnız <c>client_route.hosts</c>
+    /// öğelerinde, politika config'lerinin dize değerlerinde, hedef URL'lerinde ve <c>connection.redirect_origins</c>
+    /// öğelerinde çözülür. Başvurular bu alanlardan, keystore <c>private_key</c>'inden ve
+    /// <c>sticky_session.signing_key</c>'den toplanır; değer yalnız <c>variables</c>'ta durur. Öteki alanlar çözülmemiş
     /// metindir. Ekleme biçimi yinelenen anahtarı tip ilklendirmesinde reddeder.
     /// </remarks>
     internal static readonly FrozenDictionary<string, ExportDecision> FieldDecisions =
@@ -82,6 +89,24 @@ internal sealed class RevisionSnapshotExport(
             { "PolicyDefinition.Id", ExportDecision.Plain },
             { "PolicyDefinition.Type", ExportDecision.Plain },
             { "PolicyDefinition.Config", ExportDecision.Plain }, // çözülmemiş metin; secret yalnız değişkenle verilir
+            { "PolicyDefinition.Condition", ExportDecision.Plain },
+
+            // K-043: koşul değeri çözülmemiş metindir ve secret karşılaştırmak için kullanılmaz.
+            { "ConditionSettings.All", ExportDecision.Plain },
+            { "ConditionSettings.Any", ExportDecision.Plain },
+            { "ConditionSettings.Not", ExportDecision.Plain },
+            { "ConditionSettings.Source", ExportDecision.Plain },
+            { "ConditionSettings.Operator", ExportDecision.Plain },
+            { "ConditionSettings.Name", ExportDecision.Plain },
+            { "ConditionSettings.Pointer", ExportDecision.Plain },
+            { "ConditionSettings.Value", ExportDecision.Plain },
+            { "ConditionSettings.Values", ExportDecision.Plain },
+            { "ConditionSettings.Pattern", ExportDecision.Plain },
+            { "ConditionSettings.IgnoreCase", ExportDecision.Plain },
+            { "ConditionSettings.Days", ExportDecision.Plain },
+            { "ConditionSettings.From", ExportDecision.Plain },
+            { "ConditionSettings.To", ExportDecision.Plain },
+            { "ConditionSettings.TimeZone", ExportDecision.Plain },
 
             // Şablon gövdesinde değişken çözülmez; metin taslak API'sinden de okunur.
             { "ErrorTemplate.ContentType", ExportDecision.Plain },
@@ -92,12 +117,15 @@ internal sealed class RevisionSnapshotExport(
             { "ApiProxy.Metadata", ExportDecision.Plain },
             { "ApiProxy.Type", ExportDecision.Plain },
             { "ApiProxy.BasePath", ExportDecision.Plain },
+            { "ApiProxy.ClientRoute", ExportDecision.Plain },
+            { "ApiProxy.RawPath", ExportDecision.Plain },
             { "ApiProxy.TimeoutSecondsJson", ExportDecision.Plain },
             { "ApiProxy.DeadlineSeconds", ExportDecision.Plain },
             { "ApiProxy.Endpoints", ExportDecision.Plain },
             { "ApiProxy.Upstream", ExportDecision.Plain },
             { "ApiProxy.Policies", ExportDecision.Plain },
             { "ApiProxy.GlobalPolicies", ExportDecision.Plain },
+            { "ApiProxy.DisabledPolicies", ExportDecision.Plain },
             { "ApiProxy.ErrorTemplates", ExportDecision.Plain },
             { "ApiProxy.ErrorHandling", ExportDecision.Plain },
             { "ApiProxy.ProxyKey", ExportDecision.Plain },
@@ -113,12 +141,25 @@ internal sealed class RevisionSnapshotExport(
             { "ProxyMetadata.Usage", ExportDecision.Plain },
             { "ProxyMetadata.Sharing", ExportDecision.Plain },
 
+            // K-040: host çözülmemiş metindir (${AD}); başlık değeri bir rota ölçütüdür, secret değildir.
+            { "ClientRouteSettings.Paths", ExportDecision.Plain },
+            { "ClientRouteSettings.Hosts", ExportDecision.Plain },
+            { "ClientRouteSettings.Headers", ExportDecision.Plain },
+            { "RouteHeaderMatch.Name", ExportDecision.Plain },
+            { "RouteHeaderMatch.Value", ExportDecision.Plain },
+
             { "ApiEndpoint.Path", ExportDecision.Plain },
             { "ApiEndpoint.Match", ExportDecision.Plain },
             { "ApiEndpoint.Methods", ExportDecision.Plain },
             { "ApiEndpoint.TimeoutSeconds", ExportDecision.Plain },
             { "ApiEndpoint.Policies", ExportDecision.Plain },
             { "ApiEndpoint.GlobalPolicies", ExportDecision.Plain },
+            { "ApiEndpoint.Soap", ExportDecision.Plain },
+
+            { "SoapEndpointSettings.Operations", ExportDecision.Plain },
+            { "SoapOperation.Name", ExportDecision.Plain },
+            { "SoapOperation.Action", ExportDecision.Plain },
+            { "SoapOperation.Element", ExportDecision.Plain },
 
             { "Upstream.LoadBalancing", ExportDecision.Plain },
             { "Upstream.Targets", ExportDecision.Plain },
@@ -127,6 +168,8 @@ internal sealed class RevisionSnapshotExport(
             { "Upstream.CircuitBreaker", ExportDecision.Plain },
             { "Upstream.Retry", ExportDecision.Plain },
             { "Upstream.Connection", ExportDecision.Plain },
+            { "Upstream.StickySession", ExportDecision.Plain },
+            { "Upstream.QueryEncoding", ExportDecision.Plain },
 
             // Çözülmemiş metin; çözülmüş URL'de userinfo doğrulamada reddedilir (invalid_url).
             { "Target.Url", ExportDecision.Plain },
@@ -166,9 +209,21 @@ internal sealed class RevisionSnapshotExport(
             { "ConnectionSettings.MaxRedirects", ExportDecision.Plain },
             { "ConnectionSettings.HttpVersion", ExportDecision.Plain },
             { "ConnectionSettings.Truststore", ExportDecision.Plain },
+            { "ConnectionSettings.ClientCertificate", ExportDecision.Plain }, // keystore'un adı
+            { "ConnectionSettings.RedirectPreserveMethod", ExportDecision.Plain },
+            { "ConnectionSettings.RedirectOrigins", ExportDecision.Plain }, // çözülmemiş metin
+            { "ConnectionSettings.MaxConnections", ExportDecision.Plain },
+            { "ConnectionSettings.PoolWaitTimeoutMs", ExportDecision.Plain },
+            { "ConnectionSettings.StreamIdleTimeoutSeconds", ExportDecision.Plain },
+
+            { "StickySessionSettings.Type", ExportDecision.Plain },
+            { "StickySessionSettings.CookieName", ExportDecision.Plain },
+            { "StickySessionSettings.TtlSeconds", ExportDecision.Plain },
+            { "StickySessionSettings.SigningKey", ExportDecision.Plain }, // private_key gibi yalnız ${AD} başvurusu
 
             { "ErrorHandlingSettings.Type", ExportDecision.Plain },
             { "ErrorHandlingSettings.Statuses", ExportDecision.Plain },
+            { "ErrorHandlingSettings.Condition", ExportDecision.Plain },
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>
@@ -180,7 +235,34 @@ internal sealed class RevisionSnapshotExport(
         var environment = context.Request.RouteValues[EnvironmentKey] is string { Length: > 0 } name
             ? name
             : throw new ManagementProblemException(ManagementErrors.NotFound);
+
+        // Yol değeri yuvadan önce denetlenir; olmayan ortamın yanıtı da aynı 404'tür, denetimin yeri görünmez.
+        if (!long.TryParse(context.Request.RouteValues[RevisionKey] as string, NumberStyles.None,
+                CultureInfo.InvariantCulture, out var revision))
+        {
+            throw new ManagementProblemException(ManagementErrors.NotFound);
+        }
+
         var ct = context.RequestAborted;
+        byte[] body;
+        await gate.EnterAsync(ct);
+        try
+        {
+            body = await ReadSnapshotAsync(environment, revision, ct);
+        }
+        finally
+        {
+            // Yanıt yazımı yuvanın dışındadır: yavaş istemci yuvayı tutamaz.
+            gate.Release();
+        }
+
+        await ResourceResponses.WriteAsync(context, StatusCodes.Status200OK, null, body);
+    }
+
+    // Maskeli snapshot'ın baytları; yuva sahibi çağırır. Ayrı metottur: çözülmüş snapshot bu metodun yerelidir ve yanıt
+    // yazılırken bellekte tutulmaz.
+    private async Task<byte[]> ReadSnapshotAsync(string environment, long revision, CancellationToken ct)
+    {
         ConfigSnapshot snapshot;
         IReadOnlyDictionary<string, EffectiveVariable> current;
         await using (var read = await store.BeginAsync(StoreAccess.Read, ct))
@@ -188,9 +270,7 @@ internal sealed class RevisionSnapshotExport(
             await DeploymentService.EnsureEnvironmentAsync(read, environment, ct);
             var first = await revisions.GetFirstRevisionAsync(read, environment, ct);
             var active = await revisions.GetActiveAsync(read, environment, ct);
-            if (!long.TryParse(context.Request.RouteValues[RevisionKey] as string, NumberStyles.None,
-                    CultureInfo.InvariantCulture, out var revision)
-                || first is null || active == 0 || revision < first || revision > active)
+            if (first is null || active == 0 || revision < first || revision > active)
             {
                 throw new ManagementProblemException(ManagementErrors.NotFound);
             }
@@ -203,8 +283,7 @@ internal sealed class RevisionSnapshotExport(
             current = await variables.ReadEffectiveAsync(read, environment, snapshot.Variables.Keys, ct);
         }
 
-        await ResourceResponses.WriteAsync(context, StatusCodes.Status200OK, null,
-            SnapshotSerializer.Serialize(Mask(snapshot, current)));
+        return SnapshotSerializer.Serialize(Mask(snapshot, current));
     }
 
     /// <summary>

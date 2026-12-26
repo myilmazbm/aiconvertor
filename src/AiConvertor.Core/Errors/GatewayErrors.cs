@@ -6,8 +6,7 @@ namespace AiConvertor.Core.Errors;
 /// </summary>
 /// <remarks>
 /// Yayımlanmış bir kodun anlamı ve HTTP durumu değişmez; kod silinmez, yalnız emekli olarak işaretlenir.
-/// ERR-304 upstream mTLS için, ERR-403 yetkilendirme reddi (HTTP 403, FR-10.10 ACL) için ayrılmıştır ve henüz
-/// tanımlanmaz.
+/// ERR-403 yetkilendirme reddi (HTTP 403, FR-10.10 ACL) için ayrılmıştır ve henüz tanımlanmaz.
 /// </remarks>
 public static class GatewayErrors
 {
@@ -22,6 +21,11 @@ public static class GatewayErrors
 
     public static ErrorDefinition UnsupportedContentEncoding { get; } =
         new("ERR-105", 415, "Unsupported content encoding.");
+
+    public static ErrorDefinition SoapOperationNotFound { get; } = new("ERR-106", 404, "SOAP operation not found.");
+
+    public static ErrorDefinition UnsupportedSoapContentType { get; } =
+        new("ERR-107", 415, "Unsupported SOAP content type.");
 
     // ERR-2xx: trafik politikaları
     public static ErrorDefinition ClientAddressDenied { get; } = new("ERR-201", 403, "Client address not allowed.");
@@ -40,10 +44,15 @@ public static class GatewayErrors
 
     public static ErrorDefinition OutboundBlocked { get; } = new("ERR-303", 502, "Outbound destination blocked.");
 
+    public static ErrorDefinition UpstreamMtlsFailed { get; } = new("ERR-304", 502, "Upstream mTLS connection failed.");
+
     public static ErrorDefinition NoAvailableTarget { get; } = new("ERR-305", 503, "No upstream target is available.");
 
     public static ErrorDefinition UpstreamConcurrencyLimitExceeded { get; } =
         new("ERR-306", 503, "Upstream concurrency limit reached.");
+
+    public static ErrorDefinition UpstreamConnectionWaitTimeout { get; } =
+        new("ERR-307", 503, "Upstream connection wait timed out.");
 
     // ERR-4xx: kimlik ve yetki politikaları
     public static ErrorDefinition AuthenticationRequired { get; } = new("ERR-401", 401, "Authentication required.");
@@ -74,6 +83,8 @@ public static class GatewayErrors
         RequestBodyTooLarge,
         BadRequest,
         UnsupportedContentEncoding,
+        SoapOperationNotFound,
+        UnsupportedSoapContentType,
         ClientAddressDenied,
         RateLimitExceeded,
         QuotaExceeded,
@@ -81,8 +92,10 @@ public static class GatewayErrors
         UpstreamUnavailable,
         UpstreamTimeout,
         OutboundBlocked,
+        UpstreamMtlsFailed,
         NoAvailableTarget,
         UpstreamConcurrencyLimitExceeded,
+        UpstreamConnectionWaitTimeout,
         AuthenticationRequired,
         InvalidCredentials,
         InvalidAccessToken,

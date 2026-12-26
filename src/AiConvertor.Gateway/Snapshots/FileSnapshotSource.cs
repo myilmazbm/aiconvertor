@@ -17,7 +17,8 @@ namespace AiConvertor.Gateway.Snapshots;
 /// bildirilir. Keystore ya da secret başvurusu taşıyan (özel anahtarı ya da secret'ı <c>variables</c>'ta düz metin olan),
 /// bir proxy'sinde <c>proxy_key</c> (secret'ın <c>s1</c> özeti) bulunan ya da <c>variables</c>'ı dolu dosya Unix'te yalnız
 /// sahibine açık olmalıdır; değilse yükleme <c>snapshot_file_permissions</c> ile reddedilir (K-031 (b), (l); K-034 (i)).
-/// Windows'ta izin denetimi yapılmaz.
+/// Windows'ta izin denetimi yapılmaz. Uygulanan içerik rota çakışması taşıyorsa tek Warning yazılır (K-040 (i)): bağımsız
+/// modda dağıtım yanıtı yoktur, uyarıyı işletmeci burada görür. Agent yolu bu kaydı yazmaz.
 /// </summary>
 internal sealed partial class FileSnapshotSource : BackgroundService
 {
@@ -29,6 +30,9 @@ internal sealed partial class FileSnapshotSource : BackgroundService
 
     // Boyu bilinmeyen akışın ilk tamponu.
     private const int InitialReadBufferSize = 81920;
+
+    // Kayıt bütün kaybeden proxy'leri sıralamaz: çakışma sayısı zaten tamdır (K-040 (i)).
+    private const int MaxLoggedProxyIds = 10;
 
     private const string TooLargeMessage = "The snapshot file exceeds the 16 MiB limit.";
     private const string UnreadableMessage = "The snapshot file could not be read.";
@@ -70,10 +74,11 @@ internal sealed partial class FileSnapshotSource : BackgroundService
         ILogger<FileSnapshotSource> logger,
         PolicyRegistry? policies = null,
         UpstreamStateRegistry? upstreamStates = null,
-        ServerTlsIdentity? serverTls = null)
+        ServerTlsIdentity? serverTls = null,
+        UpstreamClientIdentities? clientIdentities = null)
         : this(path, pollInterval,
             new GatewaySnapshotActivator(holder, policies ?? PolicyRegistry.Empty, upstreamStates,
-                NullLogger<GatewaySnapshotActivator>.Instance, serverTls),
+                NullLogger<GatewaySnapshotActivator>.Instance, serverTls, clientIdentities),
             holder, timeProvider, logger)
     {
     }
@@ -106,6 +111,10 @@ internal sealed partial class FileSnapshotSource : BackgroundService
         // tik kaybolmaz, bekletilir.
         _timer = new PeriodicTimer(pollInterval, timeProvider);
     }
+
+    /// <summary>Çakışma hesabı; yalnız testler değiştirir (doğrulanmış snapshot'ta hesap istisna fırlatmaz).</summary>
+    internal Func<ConfigSnapshot, RouteConflictResult> ComputeConflicts { get; init; } =
+        resolved => RouteConflicts.Compute(resolved, maxItems: 0);
 
     /// <summary>
     /// Dosyayı bir kez yükler ve sonucu bildirir. İptal dışında istisna fırlatmaz; iptal edilen deneme bildirilmez.
@@ -327,6 +336,7 @@ internal sealed partial class FileSnapshotSource : BackgroundService
         bool applied;
         long revision;
         IReadOnlyList<ConfigError> errors;
+        ConfigSnapshot? resolved;
         try
         {
             if (SnapshotSerializer.TryDeserialize(content, out var snapshot, out var error))
@@ -342,13 +352,14 @@ internal sealed partial class FileSnapshotSource : BackgroundService
                 }
 
                 // Fabrika istisnaları derlemede ConfigError'a çevrilir; aşağıdaki catch'e ulaşmaz ve loglanmaz (MR-11).
-                applied = _activator.ActivateCore(snapshot, out revision, out errors);
+                applied = _activator.ActivateCore(snapshot, out revision, out errors, out resolved);
             }
             else
             {
                 applied = false;
                 revision = 0;
                 errors = [error];
+                resolved = null;
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -375,7 +386,31 @@ internal sealed partial class FileSnapshotSource : BackgroundService
         _rejectedHash = null;
         _rejectedForPermissions = false;
         LogApplied(_logger, _path, revision);
+        ReportRouteConflicts(resolved!, revision);
         return SnapshotLoadResult.Applied(revision);
+    }
+
+    // İçerik uygulandıktan sonra ve etkinleştirme kilidinin dışında çalışır: hesap öteki etkinleştirmeleri bekletmez,
+    // hatası da uygulanan revizyonu değiştirmez.
+    private void ReportRouteConflicts(ConfigSnapshot resolved, long revision)
+    {
+        RouteConflictResult conflicts;
+        try
+        {
+            conflicts = ComputeConflicts(resolved);
+        }
+        catch (Exception ex)
+        {
+            // İstisna nesnesi ve mesajı yazılmaz: mesaj çözülmüş bir değişkeni taşıyabilir (MR-11).
+            LogRouteConflictsFailed(_logger, revision, ex.GetType().FullName ?? ex.GetType().Name);
+            return;
+        }
+
+        if (conflicts.Total > 0)
+        {
+            LogRouteConflicts(_logger, revision, conflicts.Total,
+                string.Join(", ", conflicts.LosingProxyIds.Take(MaxLoggedProxyIds)));
+        }
     }
 
     private SnapshotLoadResult OnMissing()
@@ -431,6 +466,14 @@ internal sealed partial class FileSnapshotSource : BackgroundService
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Snapshot revision {Revision} applied from {Path}.")]
     private static partial void LogApplied(ILogger logger, string path, long revision);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Snapshot revision {Revision} has {ConflictCount} route "
+        + "conflict(s); losing proxies: {ProxyIds}.")]
+    private static partial void LogRouteConflicts(ILogger logger, long revision, int conflictCount, string proxyIds);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Route conflicts of snapshot revision {Revision} could not be "
+        + "computed ({ExceptionType}).")]
+    private static partial void LogRouteConflictsFailed(ILogger logger, long revision, string exceptionType);
 
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "Snapshot file {Path} was rejected with {ErrorCount} error(s): {Errors}")]

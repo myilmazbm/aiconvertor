@@ -10,13 +10,16 @@ internal readonly struct TargetLease
     private readonly UpstreamRuntime? _runtime;
     private readonly TargetState? _state;
 
-    internal TargetLease(UpstreamRuntime runtime, TargetState state, string url, int primaryIndex, TargetPermit permit)
+    // Yarım açık test izninin numarası; olağan izinde 0.
+    private readonly int _probe;
+
+    internal TargetLease(UpstreamRuntime runtime, TargetState state, string url, int primaryIndex, int probe)
     {
         _runtime = runtime;
         _state = state;
         Url = url;
         PrimaryIndex = primaryIndex;
-        Permit = permit;
+        _probe = probe;
     }
 
     /// <summary>İsteğin iletileceği hedef adresi (sondaki '/' kırpılmış).</summary>
@@ -25,8 +28,10 @@ internal readonly struct TargetLease
     /// <summary>Primary hedefin dengeleyici indeksi; failover hedefinde -1.</summary>
     public int PrimaryIndex { get; }
 
-    /// <summary>Hedef durumunun verdiği izin.</summary>
-    public TargetPermit Permit { get; }
+    /// <summary>Hedef durumunun verdiği izin; boş (default) kirada <see cref="TargetPermit.Denied"/>.</summary>
+    public TargetPermit Permit => _state is null ? TargetPermit.Denied
+        : _probe > 0 ? TargetPermit.HalfOpenProbe
+        : TargetPermit.Normal;
 
     /// <summary>
     /// Denemenin sonucunu hedef durumuna işler ve olan geçişleri döndürür. Pasif dışlama primary hedefte upstream'in
@@ -35,7 +40,7 @@ internal readonly struct TargetLease
     public TargetTransition Complete(TargetOutcome outcome, DateTimeOffset now) =>
         _state is null || _runtime is null
             ? TargetTransition.None
-            : _state.Report(outcome, Permit, _runtime.Policy, now, PrimaryIndex >= 0 ? _runtime.Gate : null);
+            : _state.Report(outcome, Permit, _probe, _runtime.Policy, now, PrimaryIndex >= 0 ? _runtime.Gate : null);
 
     /// <summary>
     /// Yarım açık test izninde devre kararını <paramref name="outcome"/> ile hemen verir ve aynı hedefin
@@ -51,7 +56,7 @@ internal readonly struct TargetLease
         }
 
         // Kiranın geri kalanı olağan izindir: deneme sonundaki Complete sonucu pasif sayaca ve devre penceresine işler.
-        transition = _state.SettleProbe(outcome, now);
-        return new TargetLease(_runtime, _state, Url, PrimaryIndex, TargetPermit.Normal);
+        transition = _state.SettleProbe(outcome, _probe, now);
+        return new TargetLease(_runtime, _state, Url, PrimaryIndex, probe: 0);
     }
 }

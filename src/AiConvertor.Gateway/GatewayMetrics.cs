@@ -14,6 +14,7 @@ internal sealed class GatewayMetrics
     public const string MeterName = "AiConvertor.Gateway";
     public const string RetryBudgetExhaustedName = "aiconvertor.gateway.upstream.retry_budget_exhausted";
     public const string BulkheadRejectedName = "aiconvertor.gateway.upstream.bulkhead_rejected";
+    public const string PoolWaitTimeoutName = "aiconvertor.gateway.upstream.pool_wait_timeout";
     public const string ReadAheadName = "aiconvertor.gateway.upstream.read_ahead";
     public const string CircuitOpenCappedName = "aiconvertor.gateway.upstream.circuit_open_capped";
     public const string TlsIdentitiesRetiredName = "aiconvertor.gateway.tls.identities.retired";
@@ -43,6 +44,7 @@ internal sealed class GatewayMetrics
     private readonly Meter _meter;
     private readonly Counter<long> _retryBudgetExhausted;
     private readonly Counter<long> _bulkheadRejected;
+    private readonly Counter<long> _poolWaitTimeout;
     private readonly Counter<long> _readAhead;
     private readonly Counter<long> _circuitOpenCapped;
     private readonly Counter<long> _tlsIdentitiesRetired;
@@ -59,6 +61,8 @@ internal sealed class GatewayMetrics
             "Upstream attempts not made because the retry budget of the proxy was exhausted.");
         _bulkheadRejected = _meter.CreateCounter<long>(BulkheadRejectedName, "{request}",
             "Requests rejected without waiting because the concurrency limit of the upstream was reached.");
+        _poolWaitTimeout = _meter.CreateCounter<long>(PoolWaitTimeoutName, "{request}",
+            "Requests not sent because no upstream connection became free within the pool wait timeout.");
         _readAhead = _meter.CreateCounter<long>(ReadAheadName, "{response}",
             "Responses read ahead under pressure whose upstream concurrency slot was released before the client write.");
         _circuitOpenCapped = _meter.CreateCounter<long>(CircuitOpenCappedName, "{circuit}",
@@ -82,6 +86,10 @@ internal sealed class GatewayMetrics
     /// <summary>Bulkhead dolu olduğu için reddedilen istek (ERR-306).</summary>
     public void BulkheadRejected(string proxyId) =>
         _bulkheadRejected.Add(1, new KeyValuePair<string, object?>(ProxyIdTag, proxyId));
+
+    /// <summary>Bağlantı kapısında süresi dolan ve gönderilmeyen istek (ERR-307).</summary>
+    public void PoolWaitTimeout(string proxyId) =>
+        _poolWaitTimeout.Add(1, new KeyValuePair<string, object?>(ProxyIdTag, proxyId));
 
     /// <summary>
     /// Yanıt ön okuması (açık kip; T-M9c-DZ-03) upstream gövdesini sonuna dek okudu ve bulkhead yuvasını istemci yazımı

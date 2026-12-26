@@ -36,11 +36,6 @@ public static partial class SnapshotValidator
     private const int MaxCategoryCount = 16;
     private const int MaxCategoryLength = 64;
 
-    // Rota tablosu regex endpoint'lerini çalışma anında bu biçimde sarmalar (T-M1-04). Doğrulamadan geçen desen
-    // sarmalandığında da derlenmelidir; aksi halde hata deploy'da değil rota derlemesinde ortaya çıkar.
-    private const string AnchorPrefix = "^(?:";
-    private const string AnchorSuffix = ")$";
-
     // Hata mesajları sabittir ve alan değerini içermez: URL'deki parola ya da desen loga sızmasın.
     private const string IdentifierMessage = "Value must be 1-64 characters of a-z, 0-9 or '-'.";
     private const string TimeoutMessage = "Timeout must be between 1 and 300 seconds.";
@@ -76,11 +71,10 @@ public static partial class SnapshotValidator
             Add(errors, "$.revision", ConfigErrorCodes.OutOfRange, "Revision must be at least 1.");
         }
 
-        var rootless = ValidateEnvironment(snapshot.Environment, errors);
+        var (truststores, keystores) = ValidateEnvironment(snapshot.Environment, errors);
         ValidateVariables(snapshot.Variables, errors);
 
         // Yineleme denetimleri yalnız biçim kuralından geçmiş değerleri kaydeder; bozuk değer ikinci bir hata üretmez.
-        var truststores = TruststoresOf(snapshot.Environment, rootless);
         ValidatePolicies(snapshot.Policies, "$.policies", MaxGlobalPolicyCount,
             "List must have at most 256 entries.", new HashSet<string>(StringComparer.Ordinal), truststores, errors);
         ValidateErrorTemplates(snapshot.ErrorTemplates, "$.error_templates", errors);
@@ -88,18 +82,17 @@ public static partial class SnapshotValidator
         // Varlık denetimi tüm tanımlara bakar: sayı ya da biçim hatalı kök liste, başvurularda ikinci hata üretmez.
         var globalPolicyIds = snapshot.Policies.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var basePaths = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < snapshot.Proxies.Count; i++)
         {
             ValidateProxy(snapshot.Proxies[i], Item("$.proxies", i), snapshot.Environment.ProtocolFamily, ids,
-                basePaths, globalPolicyIds, truststores, errors);
+                globalPolicyIds, truststores, keystores, errors);
         }
 
         return errors;
     }
 
-    // Dönen küme politika kök kuralının girdisidir: kökü olmayan geçerli truststore'ların adları.
-    private static IReadOnlySet<string> ValidateEnvironment(EnvironmentDefinition environment, List<ConfigError> errors)
+    // Dönen değer truststore ve keystore başvurularının kurallarının girdisidir (bkz. ValidateTls).
+    private static TlsNames ValidateEnvironment(EnvironmentDefinition environment, List<ConfigError> errors)
     {
         if (!IsIdentifier(environment.Name))
         {
@@ -206,6 +199,8 @@ public static partial class SnapshotValidator
             {
                 ValidatePolicyTruststore(policy.Config, itemPath + ".config", truststores, errors);
             }
+
+            RejectUnsupported(policy.Condition is not null, itemPath + ".condition", errors);
         }
     }
 
@@ -278,9 +273,9 @@ public static partial class SnapshotValidator
         string path,
         ProtocolFamily protocolFamily,
         HashSet<string> ids,
-        HashSet<string> basePaths,
         HashSet<string> globalPolicyIds,
         TruststoreNames truststores,
+        KeystoreNames keystores,
         List<ConfigError> errors)
     {
         if (!IsIdentifier(proxy.Id))
@@ -315,11 +310,8 @@ public static partial class SnapshotValidator
         {
             Add(errors, path + ".base_path", ConfigErrorCodes.ReservedPath, ReservedPathMessage);
         }
-        else if (!basePaths.Add(proxy.BasePath))
-        {
-            Add(errors, path + ".base_path", ConfigErrorCodes.DuplicateBasePath,
-                "Base path is already used by an earlier proxy in the environment.");
-        }
+
+        ValidateClientRoute(proxy.ClientRoute, proxy.BasePath, path + ".client_route", errors);
 
         if (!IsTimeout(proxy.TimeoutSeconds))
         {
@@ -336,7 +328,7 @@ public static partial class SnapshotValidator
 
         // Politika kimlikleri proxy kapsamında benzersizdir: aynı politika aynı istekte iki kez uygulanmaz.
         var policyIds = new HashSet<string>(StringComparer.Ordinal);
-        var rootBasePath = string.Equals(proxy.BasePath, "/", StringComparison.Ordinal);
+        var rootBasePath = EndpointRoute.BasePaths(proxy).Contains("/", StringComparer.Ordinal);
         for (var j = 0; j < proxy.Endpoints.Count; j++)
         {
             var endpoint = proxy.Endpoints[j];
@@ -344,6 +336,7 @@ public static partial class SnapshotValidator
             ValidateEndpoint(endpoint, endpointPath, rootBasePath, errors);
             ValidatePolicyLevel(endpoint.Policies, endpoint.GlobalPolicies, endpointPath, globalPolicyIds, policyIds,
                 truststores, errors);
+            RejectUnsupported(endpoint.Soap is not null, endpointPath + ".soap", errors);
         }
 
         ValidateTargets(proxy.Upstream.Targets, path + ".upstream.targets", errors);
@@ -351,7 +344,10 @@ public static partial class SnapshotValidator
         ValidateRetry(proxy.Upstream.Retry, path + ".upstream.retry", errors);
         ValidateConnection(proxy.Upstream, path + ".upstream", errors);
         ValidateUpstreamTruststore(proxy.Upstream, path + ".upstream", truststores.Defined, errors);
+        ValidateIdentityAndRedirects(proxy.Upstream, path + ".upstream", keystores, errors);
+        RejectUnsupportedUpstreamFields(proxy.Upstream, path + ".upstream", errors);
         ValidatePolicyLevel(proxy.Policies, proxy.GlobalPolicies, path, globalPolicyIds, policyIds, truststores, errors);
+        RejectUnsupported(proxy.DisabledPolicies is not null, path + ".disabled_policies", errors);
         ValidateErrorTemplates(proxy.ErrorTemplates, path + ".error_templates", errors);
         ValidateErrorHandling(proxy.ErrorHandling, path + ".error_handling", errors);
         ValidateProxyKey(proxy.ProxyKey, path + ".proxy_key", errors);
@@ -523,6 +519,12 @@ public static partial class SnapshotValidator
             {
                 Add(errors, path + ".path", ConfigErrorCodes.InvalidRegex, message);
             }
+        }
+        else if (endpoint.Match == PathMatchType.Exact && !EndpointRoute.IsValidExactPath(endpoint.Path))
+        {
+            Add(errors, path + ".path", ConfigErrorCodes.InvalidPath,
+                "Exact endpoint path must start with '/' and must not contain '*', '?', '#', '//', whitespace or " +
+                "control characters.");
         }
         else if (!IsValidEndpointPath(endpoint.Path))
         {
@@ -710,9 +712,12 @@ public static partial class SnapshotValidator
         return star < 0 || star == path.Length - 1;
     }
 
-    // Taban yolu ve match=path endpoint'in ortak kuralları. İstek yolu Kestrel'de çözülmüş olarak karşılaştırılır;
-    // sorgu, fragment, boş segment, boşluk ve kontrol karakteri taşıyan bir yol hiçbir istekle beklendiği gibi eşleşmez.
-    private static bool IsPathLike(string path)
+    /// <summary>Taban yolunun, path ve exact endpoint'lerinin ortak yol kuralları.</summary>
+    /// <remarks>
+    /// İstek yolu Kestrel'de çözülmüş olarak karşılaştırılır; sorgu, fragment, boş segment, boşluk ve kontrol karakteri
+    /// taşıyan bir yol hiçbir istekle beklendiği gibi eşleşmez.
+    /// </remarks>
+    internal static bool IsPathLike(string path)
     {
         if (path.Length is 0 or > MaxPathLength || path[0] != '/' || path.Contains("//", StringComparison.Ordinal))
         {
@@ -756,8 +761,9 @@ public static partial class SnapshotValidator
             return error;
         }
 
-        // "(?x)a#c" tek başına derlenir, ama '#' yorumu sarmalamanın ")$" kısmını da yutar.
-        return SafeRegex.TryCreate(AnchorPrefix + pattern + AnchorSuffix, out _, out _)
+        // Rota tablosu deseni sarmalanmış hâliyle derler: burada derlenmeyen metin deploy'da değil rota derlemesinde
+        // hata verirdi. "(?x)a#c" tek başına derlenir, ama '#' yorumu sarmalamanın ")$" kısmını da yutar.
+        return SafeRegex.TryCreate(EndpointRoute.Anchor(pattern), out _, out _)
             ? null
             : "Pattern cannot be anchored to the whole path (e.g. a trailing comment).";
     }
@@ -774,7 +780,8 @@ public static partial class SnapshotValidator
         && uri.Fragment.Length == 0;
 
     // Kümedeki her metot bir bittir; tekrar denetimi ayırma yapmaz. Eşleşme ordinal ve büyük/küçük harf duyarlıdır.
-    private static int MethodBit(string method) => method switch
+    // RouteConflicts bit sırasını yuva sayar; yeni metot orada da yuva ister.
+    internal static int MethodBit(string method) => method switch
     {
         "GET" => 1 << 0,
         "HEAD" => 1 << 1,
@@ -786,6 +793,17 @@ public static partial class SnapshotValidator
         "TRACE" => 1 << 7,
         _ => 0,
     };
+
+    // Geçici ret: alan ya da değer okunur, ama davranışı henüz yoktur. Yok saymak, kullanıcının beklediği yönlendirme,
+    // kimlik ya da sınır kuralını sessizce düşürürdü (MR-12). Davranışı getiren görev yalnız kendi çağrısını siler.
+    // Alan başına tek hata: alanın kendi kuralı varsa çağıran, reddi yalnız o kural hata vermediğinde ister.
+    private static void RejectUnsupported(bool isRejected, string path, List<ConfigError> errors)
+    {
+        if (isRejected)
+        {
+            Add(errors, path, ConfigErrorCodes.UnsupportedValue, "Value is not supported in this version.");
+        }
+    }
 
     internal static string Item(string listPath, int index) =>
         string.Create(CultureInfo.InvariantCulture, $"{listPath}[{index}]");

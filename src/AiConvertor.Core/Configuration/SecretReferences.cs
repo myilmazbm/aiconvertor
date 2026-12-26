@@ -4,13 +4,17 @@ using System.Text.Json;
 namespace AiConvertor.Core.Configuration;
 
 /// <summary>
-/// Secret taşıyan alanların <c>${AD}</c> başvuruları (K-031 (b), (c)): keystore <c>private_key</c>'leri ve politika
-/// config'lerinin üst düzey <c>client_secret</c> alanı. Kurallar docs/snapshot-bicimi.md "Değişkenler"dedir.
+/// Secret taşıyan alanların <c>${AD}</c> başvuruları (K-031 (b), (c), K-042 (h)): keystore <c>private_key</c>'leri, politika
+/// config'lerinin üst düzey <c>client_secret</c> alanı ve <c>sticky_session.signing_key</c>. Kurallar
+/// docs/snapshot-bicimi.md "Değişkenler"dedir.
 /// </summary>
 public static class SecretReferences
 {
     /// <summary>Politika config'inin ayrılmış secret alanının adı.</summary>
     internal const string ClientSecretField = "client_secret";
+
+    /// <summary>İmza anahtarının, proxy'nin yoluna göre yolu.</summary>
+    internal const string StickySigningKeySuffix = ".upstream.sticky_session.signing_key";
 
     private const string KeystoresPath = "$.environment.tls.keystores";
     private const string ClientSecretMessage = "client_secret must be a single ${NAME} variable reference.";
@@ -39,9 +43,10 @@ public static class SecretReferences
     }
 
     /// <summary>
-    /// Şekli geçerli secret başvuruları, belge sırasıyla: keystore <c>private_key</c>'leri (ordinal ad sırasıyla), sonra
-    /// politika <c>client_secret</c>'ları. Şekli bozuk alan atlanır; onu doğrulama raporlar. Kontrol düzleminin
-    /// <c>secret_required</c> denetimi bunu çözülmemiş snapshot'ta kullanır.
+    /// Şekli geçerli secret başvuruları, belge sırasıyla: keystore <c>private_key</c>'leri (ordinal ad sırasıyla), kök
+    /// politikaların <c>client_secret</c>'ları, sonra her proxy için endpoint politikalarının <c>client_secret</c>'ları,
+    /// <c>sticky_session.signing_key</c> ve proxy politikalarının <c>client_secret</c>'ları. Şekli bozuk alan atlanır; onu
+    /// doğrulama raporlar. Kontrol düzleminin <c>secret_required</c> denetimi bunu çözülmemiş snapshot'ta kullanır.
     /// </summary>
     public static IReadOnlyList<SecretReference> Collect(ConfigSnapshot snapshot)
     {
@@ -67,6 +72,12 @@ public static class SecretReferences
             {
                 references.Add(new SecretReference(configPath + "." + ClientSecretField, variable));
             }
+        }, (proxy, proxyPath) =>
+        {
+            if (TryParseReference(proxy.Upstream.StickySession?.SigningKey, out var variable))
+            {
+                references.Add(new SecretReference(proxyPath + StickySigningKeySuffix, variable));
+            }
         });
         return references;
     }
@@ -88,6 +99,22 @@ public static class SecretReferences
             && tls.Keystores.TryGetValue(keystoreName, out var keystore)
             && TryParseReference(keystore.PrivateKey, out var variable)
             && resolved.Variables.TryGetValue(variable, out pem);
+    }
+
+    /// <summary>
+    /// Çözülmüş snapshot'tan sticky çerezinin imza anahtarını verir (K-042 (h)): <c>signing_key</c> tek bir <c>${AD}</c>
+    /// başvurusuysa ve AD <see cref="ConfigSnapshot.Variables"/>'ta tanımlıysa true. Alan yerinde çözülmediği için değer
+    /// değişkenden okunur. Uzunluğu denetlemez; onu <see cref="SnapshotCheck"/> denetler.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="resolved"/> ya da <paramref name="settings"/> null.</exception>
+    public static bool TryGetStickySigningKey(
+        ConfigSnapshot resolved, StickySessionSettings settings, [NotNullWhen(true)] out string? signingKey)
+    {
+        ArgumentNullException.ThrowIfNull(resolved);
+        ArgumentNullException.ThrowIfNull(settings);
+        signingKey = null;
+        return TryParseReference(settings.SigningKey, out var variable)
+            && resolved.Variables.TryGetValue(variable, out signingKey);
     }
 
     /// <summary>
@@ -122,8 +149,10 @@ public static class SecretReferences
     internal static string PrivateKeyPath(string keystoreName) =>
         ConfigNames.IsIdentifier(keystoreName) ? KeystoresPath + "." + keystoreName + ".private_key" : KeystoresPath;
 
-    // VariableResolver ve SnapshotCheck.ValidatePolicies ile aynı belge sırası.
-    private static void VisitPolicies(ConfigSnapshot snapshot, Action<JsonElement, string> visit)
+    // VariableResolver ve SnapshotCheck.ValidatePolicies ile aynı belge sırası. visitUpstream, upstream'in yerinde çağrılır:
+    // endpoint politikalarından sonra, proxy politikalarından önce.
+    private static void VisitPolicies(
+        ConfigSnapshot snapshot, Action<JsonElement, string> visit, Action<ApiProxy, string>? visitUpstream = null)
     {
         VisitList(snapshot.Policies, "$.policies", visit);
         for (var i = 0; i < snapshot.Proxies.Count; i++)
@@ -136,6 +165,7 @@ public static class SecretReferences
                     SnapshotValidator.Item(proxyPath + ".endpoints", k) + ".policies", visit);
             }
 
+            visitUpstream?.Invoke(proxy, proxyPath);
             VisitList(proxy.Policies, proxyPath + ".policies", visit);
         }
     }

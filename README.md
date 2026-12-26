@@ -122,7 +122,7 @@ Adımlar şu varsayılan adresleri kullanır:
    curl -s -X GET http://127.0.0.1:5000/v1/environments/hizli/workers -H @yetki.txt
    ```
    Sonraki başlatmalarda token gerekmez; ortam değişkenini kaldırın. Worker'ın kimliği `<veri dizini>/agent` dizinindedir.
-6. **İçe aktarma:** API'nizin OpenAPI 3 ya da Swagger 2.0 belgesinden `katalog` proxy taslağını oluşturun. Hedef `servers[0].url`'nin origin'idir; `base_path` o URL'nin yoludur. Belge dosyadaysa `source.url` yerine `source.content` alanına belgenin metnini JSON dizesi olarak yazın.
+6. **İçe aktarma:** API'nizin OpenAPI 3 ya da Swagger 2.0 belgesinden `katalog` proxy taslağını oluşturun. Hedef `servers[0].url`'nin origin'i ve yoludur; `base_path` de o URL'nin yoludur. Örneğin `https://<API sunucusu>/katalog` adresinde backend `/katalog/urunler` yolunu görür. Backend bu yolu tanımıyorsa istekte `targets` verin. Belge dosyadaysa `source.url` yerine `source.content` alanına belgenin metnini JSON dizesi olarak yazın.
    ```bash
    curl -s -X POST http://127.0.0.1:5000/v1/proxies/import -H @yetki.txt -H "Content-Type: application/json" -d '{"proxy_id":"katalog","source":{"url":"https://<API sunucusu>/openapi.json"}}'
    ```
@@ -430,6 +430,7 @@ dotnet run --project src/AiConvertor.Host -- --role gateway-standalone --Gateway
 | `Gateway:SnapshotPollSeconds` | `2` | Yalnız `gateway-standalone` | Snapshot ve kimlik kümesi dosyalarının yoklanma aralığı; 1–60 arası tam saniye. |
 
 - Dosya yoksa ya da geçersizse süreç çalışır ama hazır olmaz (`/health/ready` 503). Geçerli bir dosya okununca hazır olur. Sonraki geçersiz dosyalar etkin revizyonu bozmaz.
+- Uygulanan dosyada rota çakışması varsa (iki proxy'nin aynı yol, host, başlık ve metot ölçütleri) süreç loga tek bir uyarı yazar ve çalışmayı sürdürür; istekler dosyada önce gelen proxy'ye gider.
 - Dinleyiciler yalnız `Gateway:Listeners:*` ile açılır; `--urls` ve `ASPNETCORE_URLS` bu rolde yok sayılır.
 - **`Gateway:ResponseReadAhead:Enabled` kuralları:** değer `true` ya da `false`'tır; değer ve anahtar adı büyük/küçük harf duyarsızdır.
   - Başka bir değer (boş dize, boşluklu yazım, `1`, `yes`, `on`) süreci 2 koduyla durdurur.
@@ -566,6 +567,82 @@ dotnet run --project src/AiConvertor.Host -- --role worker --Gateway:Listeners:H
   - Dosyanın sahibi hizmet hesabı ya da root'tur; grup ve diğerleri için izin biti yoktur (0600 ya da 0400). Düzeltme `chown` ve `chmod 600` adımlarıdır.
   - Kurala uymayan dosyanın yüklemesi `snapshot_file_permissions` ile reddedilir.
 - Port kullanımdaysa süreç 3 koduyla çıkar ([Çıkış kodları](#çıkış-kodları)). El sıkışma süresi 10 sn'dir ve yapılandırmayla değiştirilmez.
+
+## Upstream mTLS ve yönlendirme
+Gateway, backend'e istemci sertifikası sunabilir ve backend'in yönlendirmelerini izleyebilir. Üç alan proxy'nin `upstream.connection` nesnesindedir. Alanlar isteğe bağlıdır; yazılmayan alan davranışı değiştirmez.
+
+| Alan | Etki | Koşul |
+|---|---|---|
+| `client_certificate` | Gateway, adı yazılan keystore'un sertifikasını trafikte ve aktif sağlık yoklamasında sunar. | Bütün hedefler `https`'tir. `redirect_origins` ile birlikte yazılmaz. |
+| `redirect_preserve_method` | `true` iken aynı origin'e yönlendirmede metot ve gövde korunur. | `http_version` `http1`'dir ve `max_redirects` en az 1'dir. İstek gövdesi en çok 10 MiB'tır. |
+| `redirect_origins` | Gateway, sonuç isteği gövdesiz `GET` ya da `HEAD` olan yönlendirmeyi listedeki farklı origin'lere de izler. `Authorization`, `Cookie` ve `X-Forwarded-*` başlıkları o origin'e gitmez. | `max_redirects` en az 1'dir. |
+
+Örnek (snapshot'ın ilgili alanları):
+```json
+{
+  "environment": {
+    "tls": {
+      "keystores": {
+        "siparis-istemci": {
+          "certificate_chain": "<yaprak ve ara sertifikaların PEM'i>",
+          "private_key": "${SIPARIS_KEY}"
+        }
+      }
+    }
+  },
+  "proxies": [
+    {
+      "id": "siparis",
+      "upstream": {
+        "targets": [{"url": "https://siparis.example.com"}],
+        "connection": {
+          "http_version": "http1",
+          "client_certificate": "siparis-istemci",
+          "max_redirects": 2,
+          "redirect_preserve_method": true
+        }
+      }
+    },
+    {
+      "id": "belge",
+      "upstream": {
+        "targets": [{"url": "https://belge.example.com"}],
+        "connection": {
+          "max_redirects": 2,
+          "redirect_origins": ["https://dosya.example.com"]
+        }
+      }
+    }
+  ]
+}
+```
+
+- **Özel anahtar** yalnız değişken başvurusudur (`${SIPARIS_KEY}`). Değişkeni kontrol düzleminde secret olarak tanımlayın; secret olmayan değişkenle dağıtım reddedilir.
+- **Rotasyon:** yeni sertifikayı ortama yazın ve ortamı yeniden dağıtın. Süren istek eski sertifikayla tamamlanır; sonraki istek yeni sertifikayı sunar.
+- **Hata:** `client_certificate` yazılı upstream'de TLS el sıkışması düşerse istemci 502 `ERR-304` alır. TLS 1.3'te backend istemci sertifikasını geç reddederse kod `ERR-301` olabilir.
+
+**Yükseltme sırası.** Eski Worker bu alanları taşıyan revizyonu reddeder ve önceki revizyonda kalır. Bu yüzden sıra şudur:
+1. Kontrol düzlemini yükseltin.
+2. Ortamın bütün Worker'larını yükseltin.
+3. Yeni alanları yazın ve dağıtın.
+
+## Sticky session, bağlantı sınırı ve ham iletim
+Aşağıdaki alanlar istemciyi bir hedefe bağlar, hedefin bağlantılarını sınırlar ve yolun ve sorgunun iletim biçimini seçer. Alanlar isteğe bağlıdır; yazılmayan alan davranışı değiştirmez.
+
+| Alan | Etki |
+|---|---|
+| `upstream.sticky_session` | İstemciyi aynı primary hedefe bağlar (`ip_hash`, `cookie` ya da `hybrid`). |
+| `upstream.connection.max_connections`, `pool_wait_timeout_ms` | Bir Worker'ın bir hedefe aynı anda bağlantı kullandırdığı istek sayısını ve boş yer beklemesini sınırlar. Süre dolarsa istemci 503 `ERR-307` alır. |
+| `upstream.connection.stream_idle_timeout_seconds` | SSE akışının hareketsiz kalabildiği süreyi sınırlar. |
+| `raw_path` | İstemcinin yazdığı yol baytlarını (ör. `%2F`) olduğu gibi iletir. |
+| `upstream.query_encoding` | Sorgunun iletim kipini seçer (`raw`, `rfc3986` ya da `standard`). |
+
+- **İmza anahtarı:** `cookie` ve `hybrid` tiplerinde `signing_key` yalnız değişken başvurusudur. Değişkeni secret olarak tanımlayın; anahtar değişince her istemcinin bağlılığı bir kez sıfırlanır.
+
+**Yükseltme sırası.** Eski Worker bu alanlardan birini taşıyan revizyonu reddeder ve önceki revizyonda kalır. Bu yüzden sıra şudur:
+1. Kontrol düzlemini yükseltin.
+2. Ortamın bütün Worker'larını yükseltin.
+3. Yeni alanları yazın ve dağıtın.
 
 ## Linux'ta çalıştırma (systemd notları)
 Süreç bir systemd hizmeti olarak çalışabilir. Birim dosyasını yazarken şu notları uygulayın.

@@ -226,13 +226,14 @@ internal static class ProxyImporter
             throw DocumentErrors(diagnostic.Errors);
         }
 
+        var basePath = request.BasePath ?? OpenApiEndpointMapper.DeriveBasePath(serverUrl);
         var proxy = new ApiProxy
         {
             Id = request.ProxyId,
             Name = request.Name ?? OpenApiEndpointMapper.DeriveName(document.Info?.Title, request.ProxyId),
             Type = ProxyType.Rest,
-            BasePath = request.BasePath ?? OpenApiEndpointMapper.DeriveBasePath(serverUrl),
-            Endpoints = OpenApiEndpointMapper.MapEndpoints(document.Paths),
+            BasePath = basePath,
+            Endpoints = OpenApiEndpointMapper.MapEndpoints(document.Paths, basePath),
             Upstream = new Upstream { Targets = [.. targets.Select(url => new Target { Url = url })] },
         };
         return new ImportedProxy(proxy, version);

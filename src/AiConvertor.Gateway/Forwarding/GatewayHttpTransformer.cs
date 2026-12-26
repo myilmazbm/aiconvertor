@@ -1,4 +1,7 @@
+using System.Net;
 using System.Net.Http.Headers;
+using AiConvertor.Core.Outbound;
+using AiConvertor.Gateway.Upstreams;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Net.Http.Headers;
 using Yarp.ReverseProxy.Forwarder;
@@ -13,8 +16,13 @@ namespace AiConvertor.Gateway.Forwarding;
 /// sonra çalışır; istemcinin ya da backend'in <c>Connection</c> başlığı politikanın başlığını sildiremez. Yeniden
 /// denenecek durum kodlu backend yanıtını istemciye kopyalamadan atar (FR-2.6); kabul ettiği yanıtta isteğin deadline'ını
 /// kapatır ve yarım açık test isteğinin kararını verir. Proxy'nin hata işleme koşuluna (FR-2.9) uyan yanıtta yanıt
-/// aşaması yerine hata aşaması çalışır. Yanıt ön okuması açıksa (bütçeli dönüştürücü) kopyalanacak yanıtta koşullar
-/// tutarsa gövde ön okunur (<see cref="ResponseReadAhead"/>). Durumsuzdur; tek örnek tüm isteklerde paylaşılır.
+/// aşaması yerine hata aşaması çalışır. Sticky çerezini backend isteğinden çıkarır ve yanıta yazar (K-042 (g)).
+/// Yanıt ön okuması açıksa (bütçeli dönüştürücü) kopyalanacak yanıtta koşullar tutarsa gövde ön okunur
+/// (<see cref="ResponseReadAhead"/>). Kabul ettiği yanıtın akış sınıfını yazar; <c>stream_idle_timeout_seconds</c>
+/// yazılmış rotada SSE gövdesini kendisi kopyalatır (<see cref="StreamingBodyCopier"/>; K-042 (j)). Ham gövdesi saklanan
+/// istekte gövdeyi, yönlendirmede yeniden gönderilsin diye Outbound Guard'a verir (<see cref="OutboundGuard.ReplayBody"/>,
+/// K-041 (j)). Ham yol ya da kodlanmış sorgu taşıyan isteği <see cref="OutboundGuard.NonNormalizedUri"/> ile işaretler
+/// (K-042 (m)). Durumsuzdur; tek örnek tüm isteklerde paylaşılır.
 /// </summary>
 internal sealed class GatewayHttpTransformer : HttpTransformer
 {
@@ -79,9 +87,21 @@ internal sealed class GatewayHttpTransformer : HttpTransformer
             .ConfigureAwait(false);
 
         var incoming = httpContext.Request.Headers;
-        proxyRequest.RequestUri = RequestUtilities.MakeDestinationAddress(
-            destinationPrefix, new PathString(context.UpstreamPath), httpContext.Request.QueryString);
+        proxyRequest.RequestUri = UpstreamRequestUri.Create(destinationPrefix, context.UpstreamPath,
+            context.RawUpstreamPath, httpContext.Request.QueryString, context.EncodedQuery);
+        if (context.RawUpstreamPath is not null || context.EncodedQuery is not null)
+        {
+            proxyRequest.Options.Set(OutboundGuard.NonNormalizedUri, true);
+        }
+
         proxyRequest.Headers.Host = null;
+
+        // Gövdesiz istekte boş değer de yazılır: YARP Content-Length: 0 için içerik nesnesi atar ve anahtar yoksa guard
+        // isteği gövdeli sayıp yönlendirmeyi izlemezdi.
+        if (context.RawBody is { } rawBody)
+        {
+            proxyRequest.Options.Set(OutboundGuard.ReplayBody, rawBody);
+        }
 
         RemoveForwardingHeaders(proxyRequest.Headers);
         if (proxyRequest.Content is { } content)
@@ -127,6 +147,12 @@ internal sealed class GatewayHttpTransformer : HttpTransformer
             SetSingle(proxyRequest, HeaderNames.TraceState, context.TraceState);
         }
 
+        // Kancadan önce: çerez ne backend'e ne de politikaya ulaşır.
+        if (context.Route?.Upstream.StickyCookie is { } stickyCookie)
+        {
+            RemoveStickyCookie(proxyRequest.Headers, stickyCookie);
+        }
+
         if (context.Policies is { } policies)
         {
             await policies.RunBackendRequestAsync(proxyRequest.Headers, cancellationToken).ConfigureAwait(false);
@@ -137,6 +163,27 @@ internal sealed class GatewayHttpTransformer : HttpTransformer
     }
 
     public override async ValueTask<bool> TransformResponseAsync(HttpContext httpContext,
+        HttpResponseMessage? proxyResponse, CancellationToken cancellationToken)
+    {
+        var copied = false;
+        try
+        {
+            copied = await TransformResponseCoreAsync(httpContext, proxyResponse, cancellationToken)
+                .ConfigureAwait(false);
+            return copied;
+        }
+        finally
+        {
+            // YARP false ve istisna sonucunda önce yanıtı kapatır, sonra isteği iptal eder: gövdesi süren istek bırakmayı
+            // önceden öğrenir.
+            if (!copied)
+            {
+                (proxyResponse?.RequestMessage?.Content as IResponseDiscardObserver)?.OnResponseDiscarding();
+            }
+        }
+    }
+
+    private async ValueTask<bool> TransformResponseCoreAsync(HttpContext httpContext,
         HttpResponseMessage? proxyResponse, CancellationToken cancellationToken)
     {
         if (proxyResponse is null)
@@ -155,11 +202,14 @@ internal sealed class GatewayHttpTransformer : HttpTransformer
 
         context.AcceptedStatus = (int)proxyResponse.StatusCode;
 
+        // Akış sınıfındaki yanıt kabul edildikten sonra istek yeniden denenmez ve gövde ön okunmaz.
+        context.StreamClass = ResponseStreamClassifier.Classify(proxyResponse.Content.Headers);
+
         // İz: upstream span'i kabul edilen son yanıtın başlıklarıyla biter; yanıt politikalarının span'leri ondan sonradır.
         context.Trace?.EndUpstream(context.AttemptNumber, completed: true);
 
         // Yanıt kabul edildi: gövde akışı deadline'a tabi değildir, uzun indirmeler kesilmez (hareketsizlik sınırı
-        // timeout_seconds olarak kalır).
+        // timeout_seconds olarak kalır; stream_idle_timeout_seconds yazılmış rotanın SSE gövdesinde o alandır).
         context.Deadline?.Disarm();
 
         // Yanıt kabul edildi: yarım açık test isteğinin kararı durum koduyla şimdi verilir; gövde aktarımı hedefi
@@ -194,6 +244,30 @@ internal sealed class GatewayHttpTransformer : HttpTransformer
                 .ConfigureAwait(false);
         }
 
+        // Politikalardan sonra: Set-Cookie'yi silen ya da değiştiren politika bağlılığı bozmaz. Ön okumadan önce: başlıklar
+        // gövde kopyalanmadan tamamlanır.
+        if (context.Route is { Upstream.StickyCookie: { } stickyCookie } route)
+        {
+            AppendStickyCookie(httpContext.Response.Headers, context, stickyCookie, route.StickyCookiePath,
+                (int)proxyResponse.StatusCode);
+        }
+
+        if (proxied && context.Route?.StreamIdleTimeout is { } idleTimeout
+            && CopiesStream(httpContext, context, proxyResponse))
+        {
+            // false: YARP gövdeyi kopyalamaz ve yanıtı bırakır. Sonucu deneme döngüsü işler.
+            var copy = await StreamingBodyCopier.CopyAsync(httpContext, proxyResponse.Content, idleTimeout, _timeProvider)
+                .ConfigureAwait(false);
+            context.StreamCopy = copy;
+            if (copy.Result == StreamingCopyResult.Completed)
+            {
+                await TransformResponseTrailersAsync(httpContext, proxyResponse, httpContext.RequestAborted)
+                    .ConfigureAwait(false);
+            }
+
+            return false;
+        }
+
         // Son adım: gövde kopyalanacak. Açık kipte (bütçeli dönüştürücü; T-M9c-DZ-03) baskı altında küçük gövde ön okunur
         // ve bulkhead yuvası istemci yazımı beklenmeden bırakılır (M9c planı ONAY-3); koşul tutmazsa (istek gövdesi
         // sürüyorsa da; 9cG-2) içerik ve ayırma değişmez.
@@ -204,6 +278,19 @@ internal sealed class GatewayHttpTransformer : HttpTransformer
 
         return proxied;
     }
+
+    /// <summary>
+    /// SSE gövdesini Gateway'in kopyalayıcısı mı yazar: yanıtın gövdesi olabilir ve istek gövdesi yok ya da bitmiştir.
+    /// Gövdesi süren istekte istek ve yanıt birlikte akar; YARP'ın yolu ikisini de <c>timeout_seconds</c> ile izler. Kabul
+    /// anında dolan deadline'ı da YARP'ın yolu işler: kopyalayıcı onun belirtecini izlemez.
+    /// </summary>
+    private static bool CopiesStream(HttpContext httpContext, GatewayRequestContext context,
+        HttpResponseMessage response) =>
+        context is { StreamClass: ResponseStreamClass.EventStream, Deadline: null or { IsExpired: false } }
+        && response.StatusCode is not (HttpStatusCode.NoContent or HttpStatusCode.NotModified)
+        && !HttpMethods.IsHead(httpContext.Request.Method)
+        && response.RequestMessage?.Method != HttpMethod.Head
+        && ResponseReadAhead.RequestBodyEnded(httpContext, context);
 
     /// <summary>
     /// Backend isteği kancasından sonra gateway'in yönettiği başlıklar yerinde mi (G-5, docs/politikalar.md "Hata ve
@@ -287,6 +374,52 @@ internal sealed class GatewayHttpTransformer : HttpTransformer
         context is { StatusRetryAllowed: true, Route.Upstream: { } upstream }
         && upstream.RetryPolicy.CanAttemptAgain(upstream, httpContext, context, default, status, discarded: false,
             safeRequest: true, _timeProvider.GetUtcNow());
+
+    // İstemcinin birden çok Cookie satırı burada ayrı değerlerdir; ToString onları "; " ile birleştirir. HTTP istemcisi
+    // de satırları backend'e aynı biçimde yazar. Sticky adı yoksa başlığa dokunulmaz.
+    private static void RemoveStickyCookie(HttpRequestHeaders headers, StickyCookie stickyCookie)
+    {
+        if (!headers.NonValidated.TryGetValues(HeaderNames.Cookie, out var values))
+        {
+            return;
+        }
+
+        var current = values.ToString();
+        var remaining = stickyCookie.Remove(current).ToString();
+        if (string.Equals(remaining, current, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        headers.Remove(HeaderNames.Cookie);
+        if (remaining.Length > 0)
+        {
+            headers.TryAddWithoutValidation(HeaderNames.Cookie, remaining);
+        }
+    }
+
+    /// <summary>
+    /// Kabul edilen yanıta sticky çerezini yazar (K-042 (g)): hedef primary'dir, backend'in durumu 500'ün altındadır ve
+    /// istekte geçerli çerez yoktur, hedef değişmiştir ya da kalan süre ömrün yarısından azdır.
+    /// </summary>
+    private void AppendStickyCookie(IHeaderDictionary headers, GatewayRequestContext context, StickyCookie stickyCookie,
+        string path, int status)
+    {
+        var target = context.Lease.PrimaryIndex;
+        if (target < 0 || status >= StatusCodes.Status500InternalServerError)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        if (context.StickyTarget == target && context.StickyExpiresAt - now >= stickyCookie.Ttl / 2)
+        {
+            return;
+        }
+
+        var secure = string.Equals(context.ForwardedProto, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        headers.Append(HeaderNames.SetCookie, stickyCookie.CreateSetCookie(target, path, secure, now));
+    }
 
     private static GatewayRequestContext GetContext(HttpContext httpContext) =>
         httpContext.Features.Get<GatewayRequestContext>()

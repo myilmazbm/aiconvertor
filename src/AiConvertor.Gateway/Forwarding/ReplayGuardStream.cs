@@ -4,9 +4,10 @@ namespace AiConvertor.Gateway.Forwarding;
 
 /// <summary>
 /// Akışla gelen istek gövdesini olduğu gibi geçirir; okunmaya başlandığını izler (FR-2.6) ve ilk okumada isteğin
-/// deadline'ını kapatır. Deadline'ı olan ya da yeniden deneyebilen rotada, tamponlanmamış gövdede kurulur; yanıt ön
-/// okuması açıkken (K-039) her tamponlanmamış gövdede kurulur ve gövdenin sonunun okunduğunu da izler (9cG-2). Okunmaya
-/// başlanmış akışlı gövde hiçbir zaman yeniden gönderilmez. İç akışın sahibi değildir ve onu kapatmaz.
+/// deadline'ını kapatır. Deadline'ı olan ya da yeniden deneyebilen rotada, tamponlanmamış gövdede kurulur. Yanıt ön
+/// okuması açıkken (K-039) ve <c>stream_idle_timeout_seconds</c> yazılmış rotada (K-042 (j)) her tamponlanmamış gövdede
+/// kurulur ve gövdenin sonunun okunduğunu da izler (9cG-2). Okunmaya başlanmış akışlı gövde hiçbir zaman yeniden
+/// gönderilmez. İç akışın sahibi değildir ve onu kapatmaz.
 /// </summary>
 internal sealed class ReplayGuardStream : Stream
 {
@@ -24,8 +25,8 @@ internal sealed class ReplayGuardStream : Stream
     /// gövde yeniden gönderilmediği için bu noktadan sonra yeni deneme olmaz.
     /// </param>
     /// <param name="trackEnd">
-    /// Gövdenin sonunun okunduğunu izler (<see cref="Ended"/>; yanıt ön okumasının koşulu). False iken okumalar iç akışa
-    /// sarmalanmadan geçer: kapalı kipte davranış ve ayırma değişmez.
+    /// Gövdenin sonunun okunduğunu izler (<see cref="Ended"/>; yanıt ön okumasının ve SSE sınırının koşulu). False iken
+    /// okumalar iç akışa sarmalanmadan geçer: davranış ve ayırma değişmez.
     /// </param>
     public ReplayGuardStream(Stream inner, RequestDeadline? deadline = null, bool trackEnd = false)
     {

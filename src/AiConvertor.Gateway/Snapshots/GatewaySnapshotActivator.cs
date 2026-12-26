@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using AiConvertor.Core.Configuration;
 using AiConvertor.Core.Sync;
@@ -14,7 +15,8 @@ namespace AiConvertor.Gateway.Snapshots;
 /// olursa olsun (Agent ya da dosya) takasta sağlık, pasif dışlama, devre, retry bütçesi ve bulkhead durumu korunur.
 /// Bütün etkinleştirmeler tek bir kilitle sıralanır; her denemenin sonucu <see cref="SnapshotHolder.ReportReload"/> ile
 /// bildirilir. Sunucu TLS bağlamı derlemede, takastan önce <see cref="ServerTlsIdentity"/> ile kurulur; kurulamazsa
-/// revizyon reddedilir ve önceki revizyon ile bağlamı sürer (K-031 (e)).
+/// revizyon reddedilir ve önceki revizyon ile bağlamı sürer (K-031 (e)). Upstream istemci kimlikleri
+/// (<see cref="UpstreamClientIdentities"/>) için kural aynıdır.
 /// </summary>
 internal sealed partial class GatewaySnapshotActivator : ISnapshotActivator
 {
@@ -27,6 +29,7 @@ internal sealed partial class GatewaySnapshotActivator : ISnapshotActivator
     private readonly PolicyRegistry _policies;
     private readonly UpstreamStateRegistry? _upstreamStates;
     private readonly ServerTlsIdentity? _serverTls;
+    private readonly UpstreamClientIdentities? _clientIdentities;
     private readonly ILogger<GatewaySnapshotActivator> _logger;
 
     // Eşitlik kararı, derleme, takas ve bildirim arasına başka bir etkinleştirme girmez; dosya kaynağı da aynı kilidi
@@ -36,12 +39,12 @@ internal sealed partial class GatewaySnapshotActivator : ISnapshotActivator
     /// <summary>
     /// <paramref name="upstreamStates"/> null ise her derleme yalıtılmış bir kayıt kullanır ve durum takası atlatmaz;
     /// bu yalnız testler ve kayıtsız dosya kaynağı içindir. <paramref name="serverTls"/> null ise
-    /// <c>server_certificate</c> taşıyan snapshot <c>snapshot_compile_failed</c> ile reddedilir; DI ve dosya kaynağı
-    /// tekili verir.
+    /// <c>server_certificate</c>, <paramref name="clientIdentities"/> null ise <c>client_certificate</c> taşıyan snapshot
+    /// <c>snapshot_compile_failed</c> ile reddedilir; DI ve dosya kaynağı tekilleri verir.
     /// </summary>
     internal GatewaySnapshotActivator(SnapshotHolder holder, PolicyRegistry policies,
         UpstreamStateRegistry? upstreamStates, ILogger<GatewaySnapshotActivator> logger,
-        ServerTlsIdentity? serverTls = null)
+        ServerTlsIdentity? serverTls = null, UpstreamClientIdentities? clientIdentities = null)
     {
         ArgumentNullException.ThrowIfNull(holder);
         ArgumentNullException.ThrowIfNull(policies);
@@ -50,6 +53,7 @@ internal sealed partial class GatewaySnapshotActivator : ISnapshotActivator
         _policies = policies;
         _upstreamStates = upstreamStates;
         _serverTls = serverTls;
+        _clientIdentities = clientIdentities;
         _logger = logger;
     }
 
@@ -85,7 +89,7 @@ internal sealed partial class GatewaySnapshotActivator : ISnapshotActivator
             IReadOnlyList<ConfigError> errors;
             try
             {
-                applied = CompileAndSwap(snapshot, out _, out errors);
+                applied = CompileAndSwap(snapshot, out _, out errors, out _);
             }
             catch (Exception ex)
             {
@@ -113,11 +117,16 @@ internal sealed partial class GatewaySnapshotActivator : ISnapshotActivator
     /// Eşitlik denetimi yapmadan derler ve başarıda takas eder; log yazmaz ve sonucu bildirmez. Dosya kaynağı bunu
     /// kullanır: Unchanged kararını içerik özetiyle kendisi verir. Derlemenin beklenmeyen istisnası çağırana taşınır.
     /// </summary>
-    internal bool ActivateCore(ConfigSnapshot snapshot, out long revision, out IReadOnlyList<ConfigError> errors)
+    /// <param name="resolved">
+    /// Başarıda etkinleşen snapshot'ın değişkenleri çözülmüş hâli, aksi halde null. Çağıran rota çakışmalarını kilidin
+    /// dışında bununla hesaplar ve başvuruyu tutmaz; etkinleştirici ve derlenmiş snapshot da tutmaz.
+    /// </param>
+    internal bool ActivateCore(ConfigSnapshot snapshot, out long revision, out IReadOnlyList<ConfigError> errors,
+        [NotNullWhen(true)] out ConfigSnapshot? resolved)
     {
         lock (_lock)
         {
-            return CompileAndSwap(snapshot, out revision, out errors);
+            return CompileAndSwap(snapshot, out revision, out errors, out resolved);
         }
     }
 
@@ -146,10 +155,12 @@ internal sealed partial class GatewaySnapshotActivator : ISnapshotActivator
 
     // Kilit tutulurken çağrılır: etkin snapshot derleme boyunca değişmez. Onun derlenmiş regex örnekleri aynı tam desen
     // metninde yeniden kullanılır (K-020/K-021 eki, M9c planı ONAY-2); örnekler değişmez olduğu için takas atomik kalır.
-    private bool CompileAndSwap(ConfigSnapshot snapshot, out long revision, out IReadOnlyList<ConfigError> errors)
+    private bool CompileAndSwap(ConfigSnapshot snapshot, out long revision, out IReadOnlyList<ConfigError> errors,
+        [NotNullWhen(true)] out ConfigSnapshot? resolved)
     {
         if (!CompiledSnapshot.TryCompile(snapshot, _policies, _upstreamStates ?? new UpstreamStateRegistry(),
-                _serverTls, out var compiled, out errors, _holder.Current?.RegexPatterns))
+                _serverTls, out var compiled, out errors, _holder.Current?.RegexPatterns, _clientIdentities,
+                out resolved))
         {
             revision = 0;
             return false;

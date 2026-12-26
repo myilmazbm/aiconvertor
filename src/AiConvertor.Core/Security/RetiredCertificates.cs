@@ -3,7 +3,8 @@ namespace AiConvertor.Core.Security;
 /// <summary>
 /// Yerine yenisi konan TLS sertifikalarının emeklilik listesi (6cM2-3): emekli öğe, <see cref="Retire"/>'dan gecikme
 /// kadar sonra (TimeProvider zamanlayıcısıyla) bırakma temsilcisine verilir. O ana dek başlamış el sıkışmalar bitmiştir.
-/// Kontrol düzleminin iç dinleyici ve yönetim sertifikaları bunu kullanır; süre <see cref="TlsCertificates.RetirementDelay"/>'dir.
+/// Kontrol düzleminin iç dinleyici ve yönetim sertifikaları ile Gateway'in upstream istemci kimlikleri
+/// (<c>UpstreamClientIdentities</c>) bunu kullanır; süre <see cref="TlsCertificates.RetirementDelay"/>'dir.
 /// </summary>
 /// <remarks>
 /// <list type="bullet">

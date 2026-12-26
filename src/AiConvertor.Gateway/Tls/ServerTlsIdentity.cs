@@ -209,8 +209,9 @@ internal sealed partial class ServerTlsIdentity : ISnapshotObserver, IDisposable
         }
     }
 
-    // SHA-256(UTF-8(zincir) ‖ 0x00 ‖ UTF-8(anahtar)). Anahtarın UTF-8 kopyası özetten sonra sıfırlanır.
-    private static byte[] MaterialId(string certificateChainPem, string privateKeyPem)
+    // SHA-256(UTF-8(zincir) ‖ 0x00 ‖ UTF-8(anahtar)). Anahtarın UTF-8 kopyası özetten sonra sıfırlanır. Upstream istemci
+    // kimlikleri de bunu kullanır (UpstreamClientIdentities).
+    internal static byte[] MaterialId(string certificateChainPem, string privateKeyPem)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes(certificateChainPem));

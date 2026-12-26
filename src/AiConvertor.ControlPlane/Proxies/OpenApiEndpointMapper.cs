@@ -10,8 +10,9 @@ namespace AiConvertor.ControlPlane.Proxies;
 
 /// <summary>
 /// Ayrıştırılmış API tanımını proxy taslağının parçalarına eşler (T-M4-10 "Eşleme"; docs/yonetim-api.md
-/// "İçe aktarma"): sunucu URL'si, <c>base_path</c>, hedef, ad ve endpoint'ler. Her endpoint <c>match: regex</c>'tir ve
-/// yalnız kendi yoluyla eşleşir; belgede olmayan alt yollar iletilmez.
+/// "İçe aktarma"): sunucu URL'si, <c>base_path</c>, hedef, ad ve endpoint'ler. Şablonsuz yol <c>match: exact</c>,
+/// şablonlu yol <c>match: regex</c> olur (K-040 (j)). Her endpoint yalnız kendi yoluyla eşleşir; belgede olmayan alt
+/// yollar iletilmez.
 /// </summary>
 internal static class OpenApiEndpointMapper
 {
@@ -28,8 +29,8 @@ internal static class OpenApiEndpointMapper
     internal const string NoOperationsMessage = "The API description has no operations.";
     internal const string TooManyEndpointsMessage = "The API description must have at most 1000 paths with operations.";
 
-    // Metotların endpoint'teki sabit sırası.
-    private static readonly HttpMethod[] MethodOrder =
+    /// <summary>Ürünün sekiz metodunun sabit sırası: içe aktarılan endpoint'te ve üretilen belgede (<see cref="OpenApiExporter"/>).</summary>
+    internal static readonly HttpMethod[] MethodOrder =
     [
         HttpMethod.Get, HttpMethod.Put, HttpMethod.Post, HttpMethod.Delete,
         HttpMethod.Options, HttpMethod.Head, HttpMethod.Patch, HttpMethod.Trace,
@@ -141,8 +142,9 @@ internal static class OpenApiEndpointMapper
     }
 
     /// <summary>
-    /// Sunucu URL'si mutlak http/https ise origin'i (<c>şema://host[:port]</c>; userinfo, yol ve sorgu atılır). URL ya da
-    /// origin <c>$</c>, <c>{</c> veya <c>}</c> içeriyorsa hedef türetilmez (null).
+    /// Sunucu URL'si mutlak http/https ise origin'i ve yolu (<c>şema://host[:port][/yol]</c>); userinfo, sorgu, fragment
+    /// ve sondaki <c>/</c>'ler atılır. URL ya da hedef <c>$</c>, <c>{</c> veya <c>}</c> içeriyorsa hedef türetilmez
+    /// (null).
     /// </summary>
     public static string? DeriveTarget(string? serverUrl)
     {
@@ -153,8 +155,9 @@ internal static class OpenApiEndpointMapper
             return null;
         }
 
-        var origin = uri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
-        return origin.AsSpan().ContainsAny(ForbiddenTargetChars) ? null : origin;
+        var target = uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)
+            .TrimEnd('/');
+        return target.AsSpan().ContainsAny(ForbiddenTargetChars) ? null : target;
     }
 
     /// <summary>
@@ -176,7 +179,8 @@ internal static class OpenApiEndpointMapper
     /// <summary>
     /// Yol şablonunun tam eşleşme deseni. Düz parçalar <see cref="Regex.Escape"/> edilir, her <c>{ad}</c> ifadesi
     /// <see cref="ParameterPattern"/> olur (ör. <c>/files/{n}.json</c> → <c>/files/[^/]+\.json</c>). Kapanmamış
-    /// <c>{</c> düz metindir. <paramref name="templated"/> şablonda en az bir ifade olduğunu söyler.
+    /// <c>{</c> düz metindir. <paramref name="templated"/> şablonda en az bir ifade olduğunu söyler. İçe aktarma ile OpenAPI
+    /// üretiminin ortak kuralıdır: <see cref="OpenApiExporter"/> bir deseni ancak bu metot aynı metni verirse şablona çevirir.
     /// </summary>
     public static string ToRegex(string template, out bool templated)
     {
@@ -204,11 +208,14 @@ internal static class OpenApiEndpointMapper
     /// <summary>
     /// Yol öğelerinden endpoint'leri üretir. Metotlar GET, PUT, POST, DELETE, OPTIONS, HEAD, PATCH, TRACE sırasıyla,
     /// operasyonu olanlardır; operasyonsuz yollar atlanır. Önce şablonsuz, sonra şablonlu yollar gelir; her grup belge
-    /// sırasındadır. Böylece somut yol, onu da eşleştiren şablonlu yoldan önce denenir. Hiç operasyon yoksa ya da
-    /// <see cref="MaxEndpoints"/> aşılırsa 422 ERR-804 (<c>$.paths</c>) fırlatır.
+    /// sırasındadır. Böylece <c>regex</c> kalan somut yol da onu eşleştiren şablonlu yoldan önce denenir. Şablonsuz yol
+    /// belgede yazıldığı gibi <c>exact</c> olur; <paramref name="basePath"/> altında <c>exact</c> olamayan yol kaçışlanmış
+    /// <c>regex</c>'tir. Hiç operasyon yoksa ya da <see cref="MaxEndpoints"/> aşılırsa 422 ERR-804 (<c>$.paths</c>)
+    /// fırlatır.
     /// </summary>
-    public static IReadOnlyList<ApiEndpoint> MapEndpoints(OpenApiPaths? paths)
+    public static IReadOnlyList<ApiEndpoint> MapEndpoints(OpenApiPaths? paths, string basePath)
     {
+        ArgumentNullException.ThrowIfNull(basePath);
         var literal = new List<ApiEndpoint>();
         var templated = new List<ApiEndpoint>();
         foreach (var (path, item) in paths ?? [])
@@ -239,8 +246,9 @@ internal static class OpenApiEndpointMapper
             }
 
             var pattern = ToRegex(path, out var isTemplated);
-            (isTemplated ? templated : literal).Add(
-                new ApiEndpoint { Path = pattern, Match = PathMatchType.Regex, Methods = methods });
+            (isTemplated ? templated : literal).Add(!isTemplated && CanBeExact(path, basePath)
+                ? new ApiEndpoint { Path = path, Match = PathMatchType.Exact, Methods = methods }
+                : new ApiEndpoint { Path = pattern, Match = PathMatchType.Regex, Methods = methods });
         }
 
         if (literal.Count + templated.Count == 0)
@@ -256,6 +264,11 @@ internal static class OpenApiEndpointMapper
         Uri.TryCreate(value, UriKind.Absolute, out uri)
         && (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
             || string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal));
+
+    // Doğrulamanın exact için reddedeceği yol regex kalır: exact'e geçiş hiçbir belgeyi yeni bir hatayla reddettirmez
+    // (K-040 (j)). Kurallar Core'dadır; burada yalnız sorulur.
+    private static bool CanBeExact(string path, string basePath) =>
+        EndpointRoute.IsValidExactPath(path) && !(basePath is "/" && ReservedPaths.IsReserved(path));
 
     private static int EndOfPath(string url)
     {

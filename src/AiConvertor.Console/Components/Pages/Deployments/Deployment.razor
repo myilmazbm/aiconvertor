@@ -115,6 +115,44 @@
                 }
             </section>
         }
+        @if (DeployedRevision is { } deployed)
+        {
+            <section role="status">
+                <h3>@T["deployment.written"] <strong>@ConsoleFormat.Number(deployed)</strong></h3>
+                <p><a href="@ResultsLink(deployed)">@T["deployment.results"]</a></p>
+            </section>
+        }
+        @if (Warnings.Count > 0)
+        {
+            <section role="alert">
+                <h3>@T["deployment.warnings"]</h3>
+                <p>@T["deployment.warnings_body"]</p>
+                <p>@RouteConflicts.CountLabel(T, Warnings.Count, WarningTotal) <strong>@RouteConflicts.Count(Warnings.Count, WarningTotal)</strong></p>
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">@T["deployment.warning"]</th>
+                            <th scope="col">@T["problem.proxy_id"]</th>
+                            <th scope="col">@T["deployment.warning_path"]</th>
+                            <th scope="col">@T["route_conflicts.winner"]</th>
+                            <th scope="col">@T["route_conflicts.winner_path"]</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var warning in Warnings)
+                        {
+                            <tr>
+                                <td>@WarningText(T, warning)</td>
+                                <td><code>@warning.ProxyId</code></td>
+                                <td><code>@warning.Path</code></td>
+                                <td><code>@warning.WinnerProxyId</code></td>
+                                <td><code>@warning.WinnerPath</code></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </section>
+        }
         <form method="post" @formname="@DeploymentForm" @onsubmit="SubmitAsync">
             <AntiforgeryToken />
             <input type="hidden" name="expected_revision" value="@ExpectedRevision" />

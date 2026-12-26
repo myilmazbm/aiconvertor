@@ -40,7 +40,9 @@ internal readonly struct ClientLease : IDisposable
 /// <summary>
 /// Trafik hattının upstream istemci önbelleği (MR-15, FR-2.7). Her bağlantı profili (<see cref="HttpClientKey"/>) için
 /// Outbound Guard handler'lı tek bir invoker kurulur: DNS sonrası IP denetimi, denetlenen IP'ye bağlantı; proxy ve
-/// sıkıştırma çözme kapalı, yönlendirme yalnız aynı origin'e. YARP'ın varsayılan istemci fabrikası bu yüzden kullanılmaz.
+/// sıkıştırma çözme kapalı; yönlendirmenin izlendiği origin'ler sınırlı. YARP'ın varsayılan istemci fabrikası bu yüzden
+/// kullanılmaz. Yönlendirmenin kuralı:
+/// Varsayılan aynı origin'dir; redirect_origins yazılan origin'leri ekler (K-041).
 /// </summary>
 /// <remarks>
 /// <para>Varsayılan anahtarın invoker'ı (<see cref="Invoker"/>) kurucuda kurulur, hiç emekli olmaz ve sayılmaz.</para>
@@ -81,7 +83,8 @@ internal sealed class GatewayHttpClient : ISnapshotObserver, IDisposable
         ArgumentNullException.ThrowIfNull(timeProvider);
         _guard = guard;
         _timeProvider = timeProvider;
-        Invoker = new HttpMessageInvoker(guard.CreateHandler(OutboundHandlerOptions.Default), disposeHandler: true);
+        Invoker = new HttpMessageInvoker(new RequestBodyHandler(guard.CreateHandler(OutboundHandlerOptions.Default)),
+            disposeHandler: true);
 
         // Tekil, ilk çözüldüğü isteğin yürütme bağlamında kurulabilir; zamanlayıcı o bağlamı süreç boyunca tutmasın.
         var restoreFlow = !ExecutionContext.IsFlowSuppressed();
@@ -253,7 +256,7 @@ internal sealed class GatewayHttpClient : ISnapshotObserver, IDisposable
 
     private HttpMessageInvoker CreateInvoker(OutboundHandlerOptions options)
     {
-        var invoker = new HttpMessageInvoker(_guard.CreateHandler(options), disposeHandler: true);
+        var invoker = new HttpMessageInvoker(new RequestBodyHandler(_guard.CreateHandler(options)), disposeHandler: true);
         Interlocked.Increment(ref _handlersCreated);
         return invoker;
     }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using AiConvertor.Gateway.Snapshots;
 using AiConvertor.Gateway.Upstreams;
 using Microsoft.AspNetCore.Http;
@@ -17,18 +18,31 @@ namespace AiConvertor.Gateway.Forwarding;
 /// <param name="Attempts">Yapılan deneme sayısı.</param>
 /// <param name="NoTarget">İlk denemede hiçbir hedef izin vermedi (ERR-305); backend çağrılmadı.</param>
 /// <param name="DiscardedWithoutTarget">Son yanıt yeniden deneme için atıldı ama yeni deneme yapılamadı (ERR-301).</param>
+/// <param name="PoolWaitTimedOut">
+/// Son deneme hedefin bağlantı kapısında süresinde yer alamadı (ERR-307); istek o hedefe gönderilmedi.
+/// </param>
 internal readonly record struct ForwardResult(ForwarderError Error, Exception? Exception, string? Destination,
-    UpstreamAttemptKind Kind, int Attempts, bool NoTarget, bool DiscardedWithoutTarget);
+    UpstreamAttemptKind Kind, int Attempts, bool NoTarget, bool DiscardedWithoutTarget, bool PoolWaitTimedOut = false);
 
 /// <summary>
-/// Upstream'e iletimin deneme döngüsü (FR-2.1, FR-2.6): hedef seçimi, iletim, sınıflandırma, hedef durumu ve güvenlik
-/// kuralıyla, retry bütçesi ve deadline içinde yeniden deneme ya da failover. Kurallar docs/snapshot-bicimi.md →
-/// "Yeniden deneme ve failover", "Deadline, retry bütçesi ve bulkhead".
+/// Upstream'e iletimin deneme döngüsü (FR-2.1, FR-2.6): hedef seçimi, bağlantı kapısı (FR-2.7), iletim, sınıflandırma,
+/// hedef durumu ve güvenlik kuralıyla, retry bütçesi ve deadline içinde yeniden deneme ya da failover. Kurallar
+/// docs/snapshot-bicimi.md → "Yeniden deneme ve failover", "Deadline, retry bütçesi ve bulkhead", "Bağlantı kapısı".
 /// Anahtarsız POST backend'e iletildikten sonra ikinci kez gönderilmez; okunmaya başlanmış akışlı gövde yeniden
 /// gönderilmez. Durumsuzdur; tek örnek tüm isteklerde paylaşılır.
 /// </summary>
 internal sealed partial class UpstreamForwarder
 {
+    // Belgelenen sınırdır (docs/snapshot-bicimi.md "Erken yanıt"). Ölçümde 128 KiB ve altında kopma yanıtı silmedi.
+    private const long LargeBodyBytes = 64 * 1024;
+
+    // Belgelenen tabandır (docs/snapshot-bicimi.md "İstek başlığı sınırı"); ölçülmedi, seçimdir. Daha küçük isteği başlık
+    // sınırıyla reddeden HTTP/2 hedef bozuktur ve suçlanır.
+    private const int NeutralRequestHeaderBytes = 1024;
+
+    // RFC 9113 §6.5.2: başlık listesinin boyutunda her satırın sabit payı.
+    private const int HeaderLineOverhead = 32;
+
     private readonly IHttpForwarder _forwarder;
     private readonly GatewayHttpClient _client;
     private readonly GatewayHttpTransformer _transformer;
@@ -60,8 +74,8 @@ internal sealed partial class UpstreamForwarder
     /// İsteği iletir; başarısız ve uygun denemeden sonra gecikmeyi bekler ve yeni hedefle yeniden dener. Her yeni deneme
     /// retry bütçesinden bir birim alır ve gecikmesi deadline'a sığmalıdır (<see cref="GatewayRequestContext.Deadline"/>).
     /// YARP'a deadline belirteci verilir. <paramref name="cancellationToken"/> isteğin deadline belirteci (yoksa istemci
-    /// iptali) olmalıdır: gecikme onunla kesilir ve iptalinden sonra yeni deneme başlamaz
-    /// (<see cref="OperationCanceledException"/>). Hata yanıtı yazmaz.
+    /// iptali) olmalıdır: gecikme ve kapı beklemesi onunla kesilir ve iptalinden sonra yeni deneme başlamaz
+    /// (<see cref="OperationCanceledException"/>). Kapıda süresi dolan istek yeniden denenmez. Hata yanıtı yazmaz.
     /// </summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<ForwardResult> ForwardAsync(HttpContext httpContext, GatewayRequestContext context,
@@ -74,24 +88,41 @@ internal sealed partial class UpstreamForwarder
         // YARP istemci iptalini kendisi izler; ona yalnız deadline belirteci verilir, deadline'sız rotada ek bağlama yoktur.
         var sendToken = deadline?.Token ?? CancellationToken.None;
         var cursor = 0;
+
+        // Sticky tercihi istek başına bir kez hesaplanır ve her denemede geçerlidir (K-042 (a), (c)): geçerli çerezin hedefi,
+        // yoksa adres karması; ikisi de yoksa -1'dir. İstek aşaması bitmiştir: politikanın yazdığı Cookie okunur. Geçersiz
+        // çerez isteği reddettirmez.
         var now = _timeProvider.GetUtcNow();
-        if (!upstream.TryAcquirePrimary(now, -1, out var lease)
-            && !upstream.TryAcquireFailover(ref cursor, now, out lease))
+        if (upstream.StickyCookie is { } stickyCookie
+            && stickyCookie.TryRead(httpContext.Request.Headers.Cookie, now, out var stickyTarget, out var expiresAt))
+        {
+            context.StickyTarget = stickyTarget;
+            context.StickyExpiresAt = expiresAt;
+        }
+
+        var preferred = context.StickyTarget >= 0
+            ? context.StickyTarget
+            : upstream.GetPreferredPrimary(context.ClientIp);
+
+        // Yarım açık test izninin süresine rotanın etkin zaman aşımı girer (T-M11b-13); derleme onu her rotada yazar.
+        var timeout = route.RequestConfig.ActivityTimeout.GetValueOrDefault();
+        if (!upstream.TryAcquirePrimary(now, -1, preferred, out var lease, timeout)
+            && !upstream.TryAcquireFailover(ref cursor, now, out lease, timeout))
         {
             return new ForwardResult(ForwarderError.None, null, null, default, 0, NoTarget: true, false);
         }
 
         // Sarmalayıcı akışlı gövdenin okunmaya başlandığını tekrar oynatılabilirlik için izler ve ilk okumada deadline'ı
-        // kapatır: gövde aktarımı deadline dışındadır. Yanıt ön okuması açıksa gövdenin sonunu da izler: ön okuma yalnız
-        // istek gövdesi bitince yapılır (9cG-2). Kapalı kipte deadline'sız, yeniden denemesiz rotada kurulmaz ve ayırma
-        // yapmaz.
+        // kapatır: gövde aktarımı deadline dışındadır. Yanıt ön okuması açıksa ya da rotanın SSE sınırı varsa gövdenin
+        // sonunu da izler: ikisi de yalnız istek gövdesi bitince çalışır (9cG-2, K-042 (j)). Bunlar yokken deadline'sız,
+        // yeniden denemesiz rotada kurulmaz ve ayırma yapmaz.
         var canReattempt = upstream.CanReattempt;
-        var readsAhead = _transformer.ReadsAhead;
-        if ((canReattempt || deadline is not null || readsAhead) && HasBody(httpContext)
+        var tracksEnd = _transformer.ReadsAhead || route.StreamIdleTimeout is not null;
+        if ((canReattempt || deadline is not null || tracksEnd) && HasBody(httpContext)
             && !httpContext.Request.Body.CanSeek)
         {
             httpContext.Request.Body = context.ReplayGuard =
-                new ReplayGuardStream(httpContext.Request.Body, deadline, trackEnd: readsAhead);
+                new ReplayGuardStream(httpContext.Request.Body, deadline, trackEnd: tracksEnd);
         }
 
         var maxPrimaryAttempts = 1 + retry.Count;
@@ -132,6 +163,22 @@ internal sealed partial class UpstreamForwarder
                     // Transformer kabul ettiği yanıtta yarım açık test iznini bağlamdaki kira üzerinden karara bağlar.
                     context.Lease = lease;
 
+                    // Bağlantı kapısı (K-042 (i)): süre dolması ve iptal burada biter, kira aşağıda sonuçsuz (None)
+                    // tamamlanır ve hedef suçlanmaz. İptal, M-7'nin kanca iptali değildir; bu yüzden iç try'ın dışındadır.
+                    if (upstream.GetConnectionGate(lease) is { } gate)
+                    {
+                        if (!await gate.AcquireAsync(upstream.PoolWaitTimeout, cancellationToken).ConfigureAwait(false))
+                        {
+                            return new ForwardResult(ForwarderError.None, null, lease.Url, default, attempt, false, false,
+                                PoolWaitTimedOut: true);
+                        }
+
+                        context.HoldConnection(gate);
+
+                        // Yer verildiği anda iptal edilen istek gönderilmez; yer aşağıda bırakılır.
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+
                     // Kira iletim (yanıt gövdesi dahil) bitene kadar tutulur: takasla emekli olan profilin invoker'ı
                     // uçuştaki istekte kapatılmaz.
                     using var client = _client.Acquire(upstream.ClientKey);
@@ -157,26 +204,41 @@ internal sealed partial class UpstreamForwarder
                     // M-7: yanıt kancası kendi belirteciyle iptal oldu; YARP bunu yanıt başlığı hatası olarak bildirir.
                     hookCanceled |= error == ForwarderError.ResponseHeaders && context.Policies?.Failure is null
                         && UpstreamAttempt.FindException<OperationCanceledException>(exception) is not null;
-                    var clientAborted = httpContext.RequestAborted.IsCancellationRequested;
-                    var deadlineExpired = deadline?.IsExpired == true;
-                    kind = hookCanceled && !clientAborted
-                        ? deadlineExpired ? UpstreamAttemptKind.DeadlineExceeded : UpstreamAttemptKind.Timeout
-                        : UpstreamAttempt.Classify(error, exception, httpContext.Response.StatusCode, clientAborted,
-                            deadlineExpired);
+                    if (context.StreamCopy is { Result: not StreamingCopyResult.Completed } copy)
+                    {
+                        // Kopyalayıcının sonucu RequestAborted'dan önce gelir: sınır yazmada dolduysa bağlantıyı Kestrel
+                        // kesmiştir ve bu istemci iptali değildir.
+                        (kind, error) = UpstreamAttempt.FromStreamCopy(copy.Result);
+                        exception = copy.Exception;
+                    }
+                    else
+                    {
+                        var clientAborted = httpContext.RequestAborted.IsCancellationRequested;
+                        var deadlineExpired = deadline?.IsExpired == true;
+                        kind = hookCanceled && !clientAborted
+                            ? deadlineExpired ? UpstreamAttemptKind.DeadlineExceeded : UpstreamAttemptKind.Timeout
+                            : UpstreamAttempt.Classify(error, exception, httpContext.Response.StatusCode, clientAborted,
+                                deadlineExpired);
+                    }
 
                     // Politika hatası ve kanca iptali hedefin sağlığı hakkında bilgi vermez. Atılmış 5xx yanıt
                     // başarısızlıktır; atılmış 4xx hedefin sağlığı hakkında bilgi vermez (istemcinin davranışıyla
                     // oluşabilir). failure_statuses dışındaki 5xx yalnız pasif sağlık için hatadır (3G-5). Hedefin
-                    // suçlanamadığı iletim hatası da sonuçsuzdur (T-M11-10).
+                    // suçlanamadığı iletim hatası da sonuçsuzdur (T-M11-10, T-M11b-12, T-M11b-14).
                     headerLimitExceeded = error != ForwarderError.None
-                        && UpstreamAttempt.ExceedsResponseHeaderLimit(exception);
+                        && (UpstreamAttempt.ExceedsResponseHeaderLimit(exception)
+                            || (UpstreamAttempt.ExceedsRequestHeaderLimit(error, exception)
+                                && RequestHeaderSize(httpContext.Request) >= NeutralRequestHeaderBytes));
                     if (context.Policies?.Failure is null && !hookCanceled && !headerLimitExceeded
-                        && !UpstreamAttempt.IsTargetNeutral(error, context.AcceptedStatus))
+                        && !UpstreamAttempt.IsTargetNeutral(error, context.AcceptedStatus, exception,
+                            error != ForwarderError.None && HasLargeBody(httpContext)))
                     {
-                        // Başlığı istemciye yazılamayan 5xx, atılmış ve temiz 5xx ile aynı kurala uyar.
-                        var answered = error == ForwarderError.ResponseHeaders && context.AcceptedStatus >= 500
-                            ? context.AcceptedStatus
-                            : context.DiscardedStatus;
+                        // Başlığı istemciye yazılamayan ve istek gövdesi okunmadan verilen 5xx, atılmış ve temiz 5xx ile
+                        // aynı kurala uyar.
+                        var answered = error is ForwarderError.ResponseHeaders or ForwarderError.RequestBodyDestination
+                            && context.AcceptedStatus >= 500
+                                ? context.AcceptedStatus
+                                : context.DiscardedStatus;
                         outcome = answered == 0
                             || kind is UpstreamAttemptKind.ClientSide or UpstreamAttemptKind.DeadlineExceeded
                                 ? UpstreamAttempt.ToOutcome(kind, httpContext.Response.StatusCode,
@@ -189,6 +251,9 @@ internal sealed partial class UpstreamForwarder
                 }
                 finally
                 {
+                    // Kapı yeniden deneme gecikmesinde tutulmaz. Yanıt ön okuması yeri önceden bırakmış olabilir.
+                    context.ReleaseConnection();
+
                     // Lease her yolda tam bir kez tamamlanır; istisnada sonuç None'dır. Bağlamdaki kira, yanıt kabulünde
                     // Normal izne çevrilmiş olabilir: sonuç o zaman yalnız pasif sayaca ve devre penceresine işlenir.
                     var completed = context.Lease;
@@ -205,15 +270,19 @@ internal sealed partial class UpstreamForwarder
 
                 // Karar RetryPolicy.CanAttemptAgain'dedir (3M-4): uygunluk, tekrar oynatılabilirlik, aday hedef, deadline ve
                 // bütçe. Dolacağı bilinen bekleme başlatılmaz; atılmış yanıtın birimini transformer atma kararında aldı.
-                // Bağlamdaki deneme numarası, kalan hak ve failover konumu bu turun başında yazıldı ve değişmedi. Kurulamayan
-                // istek (RequestCreation) her hedefte aynı hatayı verir; yeniden denenmez. Yanıt başlığı sınırını aşan yanıt da
-                // yeniden denenmez: istemcinin ürettiği aşım öteki hedeflere taşınmaz.
+                // Bağlamdaki deneme numarası, kalan hak ve failover konumu bu turun başında yazıldı ve değişmedi. Kabul
+                // edilen akış (SSE, indirme) ilk bayttan önce kopsa da yeniden denenmez (K-042 (j)).
+                // Kurulamayan istek (RequestCreation) her hedefte aynı hatayı verir; o da yeniden denenmez. Başlık sınırını
+                // aşan istek ve yanıt da yeniden denenmez: istemcinin ürettiği aşım öteki hedeflere taşınmaz. Tam gelen
+                // erken yanıt geçerlidir; gövdesizse henüz başlamamıştır ve yeni deneme onu silerdi.
                 var result = new ForwardResult(error, exception, lease.Url, kind, attempt, false, discarded);
                 if (!canReattempt
                     || hookCanceled
                     || context.Policies?.Failure is not null
                     || error == ForwarderError.RequestCreation
+                    || context.StreamClass != ResponseStreamClass.None
                     || headerLimitExceeded
+                    || UpstreamAttempt.IsAnsweredUpload(error, context.AcceptedStatus, exception)
                     || kind is UpstreamAttemptKind.ClientSide or UpstreamAttemptKind.DeadlineExceeded
                     || httpContext.Response.HasStarted
                     || !retry.CanAttemptAgain(upstream, httpContext, context, kind, 0, discarded,
@@ -236,15 +305,15 @@ internal sealed partial class UpstreamForwarder
                 TargetLease next;
                 if (!IsReplayable(httpContext, context)
                     || (!(primaryAttempts < maxPrimaryAttempts
-                            && upstream.TryAcquirePrimary(now, context.LastPrimaryIndex, out next))
-                        && !upstream.TryAcquireFailover(ref cursor, now, out next)))
+                            && upstream.TryAcquirePrimary(now, context.LastPrimaryIndex, preferred, out next, timeout))
+                        && !upstream.TryAcquireFailover(ref cursor, now, out next, timeout)))
                 {
                     return result;
                 }
 
                 // Yeni denemenin kirası, döngünün bir sonraki turundaki try'a girene dek burada korunur. Hazırlıktan taşan
-                // istisna (ör. log sağlayıcısı) kirayı sonuçsuz tamamlar; yoksa yarım açık test izni bırakılmaz ve hedef
-                // süreç yeniden başlayana dek kullanılamaz.
+                // istisna (ör. log sağlayıcısı) kirayı sonuçsuz tamamlar; yoksa yarım açık test izni bırakılmaz ve hedef,
+                // iznin süresi dolana dek kullanılamaz.
                 try
                 {
                     if (_logger.IsEnabled(LogLevel.Debug))
@@ -306,6 +375,33 @@ internal sealed partial class UpstreamForwarder
     internal static bool HasBody(HttpContext httpContext) =>
         httpContext.Request.ContentLength != 0
         && httpContext.Features.Get<IHttpRequestBodyDetectionFeature>() is not { CanHaveBody: false };
+
+    /// <summary>
+    /// İstek gövdesi yazılırken hedefin kopmasını yazma yerine yanıt okuması görebilir: gövde uzunluğu bildirilmemiş ya da
+    /// en az <see cref="LargeBodyBytes"/>'tır. Küçük gövdeli isteğin kopmasını yanıt okuması gördüyse hata hedefindir.
+    /// </summary>
+    internal static bool HasLargeBody(HttpContext httpContext) =>
+        HasBody(httpContext) && httpContext.Request.ContentLength is null or >= LargeBodyBytes;
+
+    /// <summary>
+    /// Gelen isteğin başlık listesinin yaklaşık boyutu (RFC 9113 §6.5.2): ham istek hedefinin baytları ile her başlık
+    /// satırının adı, değeri ve 32 baytlık payı. Yalnız başlık sınırı hatasında çağrılır.
+    /// </summary>
+    internal static int RequestHeaderSize(HttpRequest request)
+    {
+        // RFC boyutu baytla tanımlar ve değerler UTF-8 iletilir; karakter sayısı ASCII dışı değeri küçük gösterirdi.
+        var size = Encoding.UTF8.GetByteCount(
+            request.HttpContext.Features.Get<IHttpRequestFeature>()?.RawTarget ?? string.Empty);
+        foreach (var (name, values) in request.Headers)
+        {
+            foreach (var value in values)
+            {
+                size += name.Length + Encoding.UTF8.GetByteCount(value ?? string.Empty) + HeaderLineOverhead;
+            }
+        }
+
+        return size;
+    }
 
     private static bool IsSafe(HttpRequest request) =>
         RetryPolicy.IsSafeRequest(request.Method, request.Headers[RetryPolicy.IdempotencyKeyHeaderName]);

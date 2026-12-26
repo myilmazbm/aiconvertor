@@ -30,10 +30,11 @@ public static class GatewayServiceCollectionExtensions
     /// (<see cref="ISnapshotActivator"/>; tek örnek), hedef durumu kaydı, politika tür kaydı, yerel
     /// sayaç deposu (<see cref="ICounterStore"/>) ve sayaç alışverişi portu (<see cref="ICounterExchange"/>; depo portu
     /// uygulamıyorsa etkisiz), Outbound Guard'lı istemci önbelleği (bağlantı profili başına bir
-    /// invoker; takas gözlemcisidir), aktif health check (takas gözlemcisidir), sunucu TLS kimliği ve sertifika süre
-    /// izleyicisi (takas gözlemcileridir), etkin giden kurallar portu (<see cref="IActiveOutboundRules"/>; Outbound
-    /// Guard'ın kural kaynağıyla aynı örnek), metrikler (<c>AddMetrics</c>, Meter <c>AiConvertor.Gateway</c> ve
-    /// uygulamanın fabrikasına bağlı <see cref="PrometheusExporter"/>), trafik logu kuyruğu ve portu
+    /// invoker; takas gözlemcisidir), aktif health check (takas gözlemcisidir), sunucu TLS kimliği, sertifika süre
+    /// izleyicisi ve upstream istemci kimlikleri (takas gözlemcileridir), etkin giden kurallar portu
+    /// (<see cref="IActiveOutboundRules"/>; Outbound Guard'ın kural kaynağıyla aynı örnek), metrikler
+    /// (<c>AddMetrics</c>, Meter <c>AiConvertor.Gateway</c> ve uygulamanın fabrikasına bağlı
+    /// <see cref="PrometheusExporter"/>), trafik logu kuyruğu ve portu
     /// (<see cref="ITrafficLogSource"/>, seçenekler <see cref="TrafficLogOptions"/>), izleme durumu ve portu
     /// (<see cref="ITracingControl"/>), yanıt ön okumasının açma anahtarı (<see cref="ResponseReadAheadOptions"/>;
     /// varsayılanı kapalı; yapılandırmadan okuyan aşırı yükleme
@@ -50,11 +51,11 @@ public static class GatewayServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IDnsResolver, SystemDnsResolver>();
 
-        // Hedef durumu kaydı, istemci önbelleği, aktif health check, sunucu TLS kimliği ve sertifika süre izleyicisi
-        // takası atlatır; takastan sonra etkin snapshot'la uzlaştırılır. Gözlemci sırası kayıt sırasıdır: hedef durumu
-        // kaydı, istemci önbelleği (yoklama profilini canlı işaretler), aktif health check, sunucu TLS kimliği (eski
-        // bağlamı emekliye ayırır), sertifika süre izleyicisi. Outbound kuralları referans değişiminden önce güncellenir
-        // (tutucu kaydında).
+        // Hedef durumu kaydı, istemci önbelleği, aktif health check, sunucu TLS kimliği, sertifika süre izleyicisi ve
+        // upstream istemci kimlikleri takası atlatır; takastan sonra etkin snapshot'la uzlaştırılır. Gözlemci sırası kayıt
+        // sırasıdır: hedef durumu kaydı, istemci önbelleği (yoklama profilini canlı işaretler), aktif health check, sunucu
+        // TLS kimliği (eski bağlamı emekliye ayırır), sertifika süre izleyicisi, upstream istemci kimlikleri (eski kimliği
+        // emekliye ayırır). Outbound kuralları referans değişiminden önce güncellenir (tutucu kaydında).
         services.TryAddSingleton<OutboundRulesSource>();
 
         // Etkin giden kurallar portu (K-031 (i)): Policies, guard'ın kural kaynağıyla aynı örneği Core tipiyle alır.
@@ -70,6 +71,8 @@ public static class GatewayServiceCollectionExtensions
             sp => sp.GetRequiredService<ServerTlsIdentity>()));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ISnapshotObserver, TlsCertificateMonitor>(
             sp => sp.GetRequiredService<TlsCertificateMonitor>()));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<ISnapshotObserver, UpstreamClientIdentities>(
+            sp => sp.GetRequiredService<UpstreamClientIdentities>()));
 
         // DI kabı fabrikayla kurduğu tekilleri dispose eder. Sunucu bağlamlarının sertifikaları böylece Kestrel durduktan
         // sonra, kap kapanırken bırakılır (K-031 (e)); süre izleyicisinin zamanlayıcısı durur.
@@ -79,6 +82,8 @@ public static class GatewayServiceCollectionExtensions
         services.TryAddSingleton(sp => new TlsCertificateMonitor(sp.GetRequiredService<TimeProvider>(),
             sp.GetService<ILogger<TlsCertificateMonitor>>() ?? NullLogger<TlsCertificateMonitor>.Instance,
             sp.GetRequiredService<GatewayMetrics>()));
+        services.TryAddSingleton(sp => new UpstreamClientIdentities(sp.GetRequiredService<TimeProvider>(),
+            sp.GetService<ILogger<UpstreamClientIdentities>>() ?? NullLogger<UpstreamClientIdentities>.Instance));
 
         // DI kabı fabrikayla kurduğu tekili dispose eder; kapanışta zamanlayıcılar durur ve yoklamalar iptal edilir.
         services.TryAddSingleton(sp => new ActiveHealthMonitor(sp.GetRequiredService<GatewayHttpClient>(),
@@ -95,11 +100,12 @@ public static class GatewayServiceCollectionExtensions
         services.TryAddSingleton(sp => new PolicyRegistry(sp.GetServices<IPolicyFactory>()));
 
         // Etkinleştirme portu: Agent ve Host iç tiplere erişmeden etkinleştirir; dosya kaynağı aynı örneği kullanır.
-        // Kurucu internal olduğu için fabrikayla kaydedilir. Sunucu TLS bağlamı derlemede bu tekille kurulur.
+        // Kurucu internal olduğu için fabrikayla kaydedilir. Sunucu TLS bağlamı ve upstream istemci kimlikleri derlemede bu
+        // tekillerle kurulur.
         services.TryAddSingleton(sp => new GatewaySnapshotActivator(sp.GetRequiredService<SnapshotHolder>(),
             sp.GetRequiredService<PolicyRegistry>(), sp.GetRequiredService<UpstreamStateRegistry>(),
             sp.GetService<ILogger<GatewaySnapshotActivator>>() ?? NullLogger<GatewaySnapshotActivator>.Instance,
-            sp.GetRequiredService<ServerTlsIdentity>()));
+            sp.GetRequiredService<ServerTlsIdentity>(), sp.GetRequiredService<UpstreamClientIdentities>()));
         services.TryAddSingleton<ISnapshotActivator>(sp => sp.GetRequiredService<GatewaySnapshotActivator>());
 
         // DI kabı fabrikayla kurduğu tekili dispose eder; süpürme zamanlayıcısı kapanışta durur. Birleştirme metrikleri

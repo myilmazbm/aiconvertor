@@ -8,7 +8,9 @@ namespace AiConvertor.Gateway.Forwarding;
 /// Kodlanmış yol ayırıcılarını ve yol parametrelerini tanır (G-13, G-3). Rota kararı Kestrel'in bir kez çözdüğü yoldan
 /// verilir; ham yoldaki <c>%2F</c> ve <c>%5C</c> backend'de segment ayırıcısına, <c>%25</c> ikinci bir çözümde yeni bir
 /// kodlamaya dönüşebilir. Java servlet kapsayıcıları <c>;</c>'yi yol parametresi ayırıcısı sayar ve <c>..;</c>'yi nokta
-/// segmenti gibi çözer. Gateway, backend'in farklı çözebileceği bu bilinen biçimleri normalleştirmez, reddeder.
+/// segmenti gibi çözer. Bu biçimlerden birini taşıyan istek işaretlidir (K-042 (k)): Gateway onu normalleştirmez ve
+/// yalnız <c>raw_path: true</c> proxy'nin rotasına uyuyorsa, <see cref="RawRequestPath"/> ile
+/// <see cref="CanonicalRequestPath"/> denetimlerinden sonra iletir; öteki durumda reddeder.
 /// Büyük/küçük harf gibi kalan yorum farkları belgededir (<c>docs/snapshot-bicimi.md</c> "Rota eşleşmesi ve iletim").
 /// </summary>
 internal static class EncodedPathSeparators

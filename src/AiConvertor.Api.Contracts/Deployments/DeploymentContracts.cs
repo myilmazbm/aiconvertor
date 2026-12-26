@@ -41,6 +41,73 @@ public sealed record DeploymentResult
 
     /// <summary>Yeni snapshot'taki proxy kimlikleri, snapshot sırasıyla.</summary>
     public required IReadOnlyList<string> Proxies { get; init; }
+
+    /// <summary>
+    /// Dağıtımı engellemeyen uyarılar (K-040 (i)): kod başına en çok 100 öğe, kod içinde snapshot sırasıyla. Uyarı yoksa
+    /// null ve yazılmaz.
+    /// </summary>
+    public IReadOnlyList<DeploymentWarning>? Warnings { get; init; }
+
+    /// <summary>Uyarıların kesilmemiş toplamı (≥ 1); uyarı yoksa null ve yazılmaz.</summary>
+    public int? WarningCount { get; init; }
+}
+
+/// <summary>
+/// Dağıtımın bir uyarısı. Rota yolu, host, başlık ve değişken değeri taşımaz: çözülmüş değer bir secret olabilir (MR-11).
+/// </summary>
+public sealed record DeploymentWarning
+{
+    /// <summary><see cref="DeploymentWarningCodes"/> değerlerinden biri.</summary>
+    public required string Code { get; init; }
+
+    /// <summary>Uyarının yeni snapshot'taki JSON yolu (ör. <c>$.proxies[1].endpoints[0]</c>).</summary>
+    public required string Path { get; init; }
+
+    /// <summary>Koda bağlı sabit İngilizce metin.</summary>
+    public required string Message { get; init; }
+
+    public required string ProxyId { get; init; }
+
+    /// <summary>İstekleri alan proxy; yalnız <see cref="DeploymentWarningCodes.RouteConflict"/>'te yazılır.</summary>
+    public string? WinnerProxyId { get; init; }
+
+    /// <summary>İstekleri alan endpoint'in JSON yolu; yalnız <see cref="DeploymentWarningCodes.RouteConflict"/>'te yazılır.</summary>
+    public string? WinnerPath { get; init; }
+}
+
+/// <summary>Uyarı kodları (<see cref="DeploymentWarning.Code"/>); istemci bilinmeyen kodu da kabul eder.</summary>
+public static class DeploymentWarningCodes
+{
+    /// <summary>Endpoint, önce gelen bir proxy'nin endpoint'iyle aynı ölçütleri taşır (K-040 (h)).</summary>
+    public const string RouteConflict = "route_conflict";
+}
+
+/// <summary><c>GET /v1/environments/{environment}/route-conflicts</c> yanıtı: etkin revizyonun rota çakışmaları.</summary>
+public sealed record RouteConflictReport
+{
+    public required string Environment { get; init; }
+
+    /// <summary>Etkin revizyon; dağıtım yoksa 0.</summary>
+    public required long Revision { get; init; }
+
+    /// <summary>Kaybeden endpoint sayısı; <see cref="Items"/>'ın sınırından etkilenmez.</summary>
+    public required int Total { get; init; }
+
+    /// <summary>İlk çakışmalar, snapshot sırasıyla; en çok 100 öğe.</summary>
+    public required IReadOnlyList<RouteConflict> Items { get; init; }
+}
+
+/// <summary>Kaybeden endpoint ve onun isteklerini alan endpoint.</summary>
+public sealed record RouteConflict
+{
+    public required string ProxyId { get; init; }
+
+    /// <summary>Kaybeden endpoint'in etkin snapshot'taki JSON yolu.</summary>
+    public required string Path { get; init; }
+
+    public required string WinnerProxyId { get; init; }
+
+    public required string WinnerPath { get; init; }
 }
 
 /// <summary>Bir ortamın etkin dağıtımı.</summary>
@@ -65,6 +132,7 @@ public sealed record DeployedProxy
 
     public required string Name { get; init; }
 
+    /// <summary>Birincil taban yolu; <c>client_route.paths</c>, host ve başlık ölçütleri burada görünmez.</summary>
     public required string BasePath { get; init; }
 
     public required long ProxyVersion { get; init; }

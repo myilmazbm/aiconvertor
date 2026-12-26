@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace AiConvertor.Core.Configuration;
 
@@ -23,7 +24,11 @@ public sealed record PolicyDefinition
         init => _config = value.ValueKind == JsonValueKind.Undefined ? EmptyConfig : value;
     }
 
-    // Çözülmüş config secret taşıyabilir; ToString yalnız kimliği ve türü yazar.
+    /// <summary>Politikanın çalışma koşulu (FR-4.5, K-043); null ise politika her istekte çalışır ve alan yazılmaz.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ConditionSettings? Condition { get; init; }
+
+    // Çözülmüş config secret, çözülmüş koşul değişken değeri taşıyabilir; ToString yalnız kimliği ve türü yazar.
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("Id = ").Append(Id).Append(", Type = ").Append(Type);

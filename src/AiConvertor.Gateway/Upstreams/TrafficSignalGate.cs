@@ -5,9 +5,10 @@ namespace AiConvertor.Gateway.Upstreams;
 /// <summary>
 /// Bir upstream'in trafik sinyalleriyle (pasif dışlama ve devre kesici) aynı anda kapatılabilecek primary hedeflerinin
 /// ortak tavanı (3G-5, K-019 notu): primary sayısının <see cref="UpstreamDefaults.PassiveMaxEjectionPercent"/>'i, en az
-/// bir hedef. Pasif dışlanmış ya da devresi tutulan (açık ya da yarım açık) primary'ler birlikte sayılır; böylece
-/// istemcinin tetikleyebildiği 5xx ya da zaman aşımı, iki sinyalin birleşimiyle de bütün primary'leri kapatamaz.
-/// Panik modu değildir: aktif sağlık tavana tabi değildir ve sayılmaz. failover_only hedefler tavansızdır.
+/// bir hedef. Pasif dışlanmış ya da devresi tutulan (açık ya da yarım açık) primary'ler birlikte sayılır; böylece aktif
+/// sağlıklı ve farklı adresli primary sayısı tavandan büyük olduğu sürece istemcinin tetikleyebildiği 5xx ya da zaman
+/// aşımı, iki sinyalin birleşimiyle de bütün primary'leri kapatamaz. Panik modu değildir: aktif sağlık tavana tabi
+/// değildir ve sayılmaz; iki primary'den biri aktif sağlıksızken öteki de kapanabilir. failover_only hedefler tavansızdır.
 /// </summary>
 /// <remarks>
 /// Dışlama ve devre açma kararı bu kapının kilidi altında verilir ve yazılır; çağıran hedefin kilidini tutar. Kilit sırası

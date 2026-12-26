@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text;
 using System.Text.Json.Serialization;
 
 namespace AiConvertor.Core.Configuration;
@@ -48,4 +49,11 @@ public sealed record KeystoreSettings
     public required string CertificateChain { get; init; }
 
     public required string PrivateKey { get; init; }
+
+    // Doğrulanmamış belgede başvuru yerine anahtarın kendisi yazılmış olabilir; ToString onu yazmaz.
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("CertificateChain = ").Append(CertificateChain);
+        return true;
+    }
 }

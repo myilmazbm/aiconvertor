@@ -48,6 +48,12 @@ public static class UpstreamDefaults
     /// <summary>İzlenecek en çok yönlendirme sayısı; 0 yönlendirme izlenmez demektir.</summary>
     public const int MaxRedirects = 0;
 
+    /// <summary>Bağlantı kapısı doluyken en uzun bekleme (milisaniye; K-042 (i)).</summary>
+    public const int PoolWaitTimeoutMs = 1000;
+
+    /// <summary>Sticky çerezinin geçerlilik süresi (saniye; K-042 (e)).</summary>
+    public const int StickyTtlSeconds = 3600;
+
     // --- Yapılandırılamayan sabitler ---
 
     /// <summary>Retry bütçesinin pencere başına, başarılı istek sayısından bağımsız taban izni.</summary>

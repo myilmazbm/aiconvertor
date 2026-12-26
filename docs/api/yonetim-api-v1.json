@@ -14,7 +14,7 @@
     {"name": "environments", "description": "Ortam tanımları, ortamların dağıtılmış TLS sertifikaları ve izleme oturumu."},
     {"name": "variables", "description": "Global ve ortama özel değişkenler."},
     {"name": "settings", "description": "Sistem geneli hata şablonları ve global politikalar."},
-    {"name": "proxies", "description": "Proxy taslakları, içe aktarma ve ortam başına proxy key'ler."},
+    {"name": "proxies", "description": "Proxy taslakları, içe aktarma, ortam başına proxy key'ler ve dağıtılmış proxy'nin OpenAPI belgesi."},
     {"name": "deployments", "description": "Dağıtım, rollback, revizyon geçmişi, revizyon silme ve keep işareti."},
     {"name": "workers", "description": "Worker kaydı (kayıt token'ı ve iptal), Worker durumu ve revizyon bazında dağıtım sonucu."},
     {"name": "identity", "description": "Ortamların erişim token'ı imza anahtarları (liste ve döndürme)."},
@@ -779,7 +779,7 @@
       "post": {
         "tags": ["proxies"],
         "summary": "OpenAPI ya da Swagger belgesinden proxy taslağı oluşturur",
-        "description": "Gövde sınırı 8 MiB'tır. URL'den çekim kontrol düzleminin giden kurallarıyla (`ControlPlane:Outbound`) ve Outbound Guard'dan geçerek yapılır; dış başvurular yüklenmez. Belge en çok 850 000 düğüm (anahtarlar ve değerler) taşır; aşan belge ayrıştırılmadan 422 ERR-804 alır. Kontrol düzlemi süreç başına en çok 2 içe aktarmanın kaynağını aynı anda alır ve ayrıştırır; yuva yoksa kaynak çekilmez ve audit yazılmaz (503). Her endpoint yalnız kendi yoluyla eşleşir (`match: regex`). Ayrıntı: docs/yonetim-api.md \"İçe aktarma\".",
+        "description": "Gövde sınırı 8 MiB'tır. URL'den çekim kontrol düzleminin giden kurallarıyla (`ControlPlane:Outbound`) ve Outbound Guard'dan geçerek yapılır; dış başvurular yüklenmez. Belge en çok 850 000 düğüm (anahtarlar ve değerler) taşır; aşan belge ayrıştırılmadan 422 ERR-804 alır. Kontrol düzlemi süreç başına en çok 2 içe aktarmanın kaynağını aynı anda alır ve ayrıştırır; yuva yoksa kaynak çekilmez ve audit yazılmaz (503). Her endpoint yalnız kendi yoluyla eşleşir: şablonsuz yol `match: exact`, şablonlu yol ve `exact` kurallarına uymayan yol `match: regex` olur. Ayrıntı: docs/yonetim-api.md \"İçe aktarma\".",
         "operationId": "importProxy",
         "x-aiconvertor-role": "operator",
         "security": [{"bearerAuth": []}],
@@ -846,7 +846,7 @@
       "post": {
         "tags": ["deployments"],
         "summary": "Ortamda dağıtım işlemi yapar",
-        "description": "Her işlem ortamın tam snapshot'ından yeni bir revizyon üretir. `expected_revision`, `dry_run` false iken zorunludur (yoksa 422 `invalid_value` `$.expected_revision`); ilk dağıtımda 0'dır. `proxy_id` deploy ve undeploy'da zorunludur, diğer eylemlerde verilmez. `proxy_version` yalnız deploy'da, `target_revision` yalnız rollback'te geçerlidir. `dry_run: true` doğrular ama revizyon, belge ve audit yazmaz. Saklama: yazan her işlem aynı işlemde ortamın eski revizyonlarını budar; en yeni `ControlPlane:Revisions:RetainCount` revizyon, `keep` işaretli revizyonlar ve yeni revizyon silinmez. Bir işlem en çok 1 000 revizyon siler; kalanlar sonraki dağıtımlarda silinir. Silen işlem `revision.prune` audit satırını yazar.",
+        "description": "Her işlem ortamın tam snapshot'ından yeni bir revizyon üretir. `expected_revision`, `dry_run` false iken zorunludur (yoksa 422 `invalid_value` `$.expected_revision`); ilk dağıtımda 0'dır. `proxy_id` deploy ve undeploy'da zorunludur, diğer eylemlerde verilmez. `proxy_version` yalnız deploy'da, `target_revision` yalnız rollback'te geçerlidir. `dry_run: true` doğrular ama revizyon, belge ve audit yazmaz. Saklama: yazan her işlem aynı işlemde ortamın eski revizyonlarını budar; en yeni `ControlPlane:Revisions:RetainCount` revizyon, `keep` işaretli revizyonlar ve yeni revizyon silinmez. Bir işlem en çok 1 000 revizyon siler; kalanlar sonraki dağıtımlarda silinir. Silen işlem `revision.prune` audit satırını yazar. Rota çakışması (FR-1.3) dağıtımı engellemez: her eylem ve `dry_run` yeni snapshot'ın tamamını hesaplar ve çakışmayı yanıtın `warnings` alanında döner.",
         "operationId": "createDeployment",
         "x-aiconvertor-role": "operator",
         "security": [{"bearerAuth": []}],
@@ -856,7 +856,7 @@
         },
         "responses": {
           "200": {
-            "description": "İşlem uygulandı ya da `dry_run`'da doğrulandı.",
+            "description": "İşlem uygulandı ya da `dry_run`'da doğrulandı. Uyarı varsa `warnings` ve `warning_count` yazılır.",
             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeploymentResult"}}}
           },
           "400": {"$ref": "#/components/responses/BadRequest"},
@@ -1655,6 +1655,62 @@
           "504": {"$ref": "#/components/responses/GatewayTimeout"}
         }
       }
+    },
+    "/v1/environments/{environment}/route-conflicts": {
+      "parameters": [{"$ref": "#/components/parameters/Environment"}],
+      "get": {
+        "tags": ["deployments"],
+        "summary": "Etkin revizyonun rota çakışmalarını döner",
+        "description": "Dağıtım yanıtındaki `route_conflict` hesabını etkin revizyon için yapar (FR-1.3): farklı proxy'lerin aynı yol, host, başlık ve metot ölçütlü endpoint'leri. Değişkenler revizyonun kendi değerleriyle çözülür. Boş liste \"çakışma yok\" demektir; okunamayan ya da çözülemeyen revizyon 500 alır. Rapor yolların ve ölçütlerin metnini karşılaştırır: farklı metinli desenlerin, jokerlerin ve başlık kümelerinin ortak isteklerini göstermez. Okuma olduğu için audit yazılmaz; ETag yoktur (docs/yonetim-api.md \"Proxy'ler arası gölgeleme\").",
+        "operationId": "getRouteConflicts",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Çakışma raporu; dağıtım yoksa `revision` 0, `total` 0 ve `items` boştur.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RouteConflictReport"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound", "description": "ERR-603: ortam yok."},
+          "500": {
+            "$ref": "#/components/responses/InternalError",
+            "description": "ERR-600: etkin revizyonun içeriği okunamadı ya da değişkenleri çözülemedi."
+          }
+        }
+      }
+    },
+    "/v1/environments/{environment}/proxies/{id}/openapi": {
+      "parameters": [
+        {"$ref": "#/components/parameters/Environment"},
+        {"$ref": "#/components/parameters/ProxyId"}
+      ],
+      "get": {
+        "tags": ["proxies"],
+        "summary": "Dağıtılmış proxy'nin OpenAPI belgesini üretir",
+        "description": "Ortamın etkin revizyonundaki proxy'den OpenAPI 3.0.3 belgesi üretir (FR-1.5); taslak okunmaz. Aynı revizyon ve erişim adresi aynı baytları verir. `servers`, erişim adresi ile taban yollarıdır; `ControlPlane:AccessUrlTemplate` yoksa göreli taban yollarıdır. Belge yolu olarak yazılamayan endpoint'ler (`*` önekleri, içe aktarıcı biçiminde olmayan desenler, `{` ya da `}` içeren düz yollar) kökteki `x-aiconvertor-unmapped-endpoints` listesindedir. İşlemdeki `x-aiconvertor-match: path`, alt yolların da eşleştiğini söyler. Hedef URL, politika, host ve başlık ölçütü yazılmaz; istek ve yanıt şeması yoktur. Okuma olduğu için audit yazılmaz; ETag yoktur (docs/yonetim-api.md \"OpenAPI üretimi\").",
+        "operationId": "getProxyOpenApi",
+        "x-aiconvertor-role": "viewer",
+        "security": [{"bearerAuth": []}],
+        "responses": {
+          "200": {
+            "description": "Proxy'nin OpenAPI 3.0.3 belgesi.",
+            "content": {"application/json": {"schema": {"type": "object"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "ERR-603: ortam yok ya da proxy ortamın etkin revizyonunda değil."
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError",
+            "description": "ERR-600: etkin revizyonun içeriği okunamadı."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2126,7 +2182,7 @@
           "base_path": {"type": ["string", "null"], "description": "Verilmezse sunucu URL'sinin yolu."},
           "targets": {
             "type": ["array", "null"],
-            "description": "Hedef URL'leri (1–64); her biri `primary` ve ağırlığı 1 olur. Verilmezse sunucu URL'sinin origin'i.",
+            "description": "Hedef URL'leri (1–64); her biri `primary` ve ağırlığı 1 olur. Verilmezse sunucu URL'sinin origin'i ve yolu.",
             "items": {"type": "string"},
             "minItems": 1,
             "maxItems": 64
@@ -2238,7 +2294,79 @@
             "type": "array",
             "description": "Yeni snapshot'taki proxy kimlikleri, snapshot sırasıyla.",
             "items": {"type": "string"}
+          },
+          "warnings": {
+            "type": "array",
+            "description": "Dağıtımı engellemeyen uyarılar: kod başına en çok 100 öğe, kod içinde snapshot sırasıyla. Uyarı yoksa yazılmaz.",
+            "items": {"$ref": "#/components/schemas/DeploymentWarning"}
+          },
+          "warning_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Uyarıların kesilmemiş toplamı. Uyarı yoksa yazılmaz.",
+            "minimum": 1
           }
+        }
+      },
+      "DeploymentWarning": {
+        "type": "object",
+        "description": "Dağıtımın bir uyarısı. Rota yolu, host, başlık ve değişken değeri taşımaz.",
+        "required": ["code", "path", "message", "proxy_id"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Uyarı kodu: `route_conflict` (endpoint, önce gelen bir proxy'nin endpoint'iyle aynı ölçütleri taşır; istekler önce gelen proxy'ye gider). İstemci bilinmeyen kodu da kabul eder."
+          },
+          "path": {
+            "type": "string",
+            "description": "Yeni snapshot'taki JSON yolu; `route_conflict`'te kaybeden endpoint (ör. `$.proxies[1].endpoints[0]`)."
+          },
+          "message": {"type": "string", "description": "Koda bağlı sabit İngilizce metin."},
+          "proxy_id": {"type": "string", "description": "Uyarının proxy'si; `route_conflict`'te kaybeden proxy."},
+          "winner_proxy_id": {
+            "type": "string",
+            "description": "İstekleri alan proxy; yalnız `route_conflict`'te yazılır."
+          },
+          "winner_path": {
+            "type": "string",
+            "description": "İstekleri alan endpoint'in JSON yolu; yalnız `route_conflict`'te yazılır."
+          }
+        }
+      },
+      "RouteConflictReport": {
+        "type": "object",
+        "description": "Etkin revizyonun rota çakışmaları (FR-1.3).",
+        "required": ["environment", "revision", "total", "items"],
+        "properties": {
+          "environment": {"type": "string"},
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Etkin revizyon; dağıtım yoksa 0."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Kaybeden endpoint sayısı; `items`'ın sınırından etkilenmez.",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "description": "İlk çakışmalar, snapshot sırasıyla; en çok 100 öğe. Boş liste `total` 0 demektir.",
+            "items": {"$ref": "#/components/schemas/RouteConflict"},
+            "maxItems": 100
+          }
+        }
+      },
+      "RouteConflict": {
+        "type": "object",
+        "description": "Kaybeden endpoint ve onun isteklerini alan endpoint. Yollar etkin snapshot'ın JSON yollarıdır; rota yolu, host ve başlık değeri taşınmaz.",
+        "required": ["proxy_id", "path", "winner_proxy_id", "winner_path"],
+        "properties": {
+          "proxy_id": {"type": "string", "description": "Kaybeden proxy."},
+          "path": {"type": "string", "description": "Kaybeden endpoint (ör. `$.proxies[1].endpoints[0]`)."},
+          "winner_proxy_id": {"type": "string", "description": "İstekleri alan proxy."},
+          "winner_path": {"type": "string", "description": "İstekleri alan endpoint (ör. `$.proxies[0].endpoints[0]`)."}
         }
       },
       "EnvironmentDeployment": {
@@ -2270,13 +2398,16 @@
         "properties": {
           "id": {"type": "string"},
           "name": {"type": "string"},
-          "base_path": {"type": "string"},
+          "base_path": {
+            "type": "string",
+            "description": "Birincil taban yolu. `client_route`'un ek taban yolları, host ve başlık ölçütleri burada görünmez."
+          },
           "proxy_version": {"type": "integer", "format": "int64", "description": "Dağıtılan taslak sürümü."},
           "deployed_at": {"type": "string", "format": "date-time"},
           "deployed_by": {"type": "string", "description": "Dağıtan aktör."},
           "url": {
             "type": "string",
-            "description": "Proxy'nin adresi: ortamın erişim adresi ve `base_path` (taban yolu `/` ise adres `/` ile biter). `ControlPlane:AccessUrlTemplate` yoksa yazılmaz."
+            "description": "Proxy'nin birincil adresi: ortamın erişim adresi ve `base_path` (taban yolu `/` ise adres `/` ile biter). `client_route`'un ek taban yolları ve ölçütleri burada görünmez. `ControlPlane:AccessUrlTemplate` yoksa yazılmaz."
           }
         }
       },
@@ -2812,8 +2943,21 @@
           "id": {"type": "string", "description": "Proxy kimliği."},
           "name": {"type": "string", "description": "Görünen ad."},
           "metadata": {"$ref": "#/components/schemas/ProxyMetadata"},
-          "type": {"type": "string", "description": "Proxy türü.", "enum": ["rest"]},
+          "type": {
+            "type": "string",
+            "description": "Proxy türü. `soap` bu sürümde desteklenmez.",
+            "enum": ["rest", "soap"]
+          },
           "base_path": {"type": "string", "description": "Taban yolu (ör. `/orders`)."},
+          "client_route": {
+            "type": ["object", "null"],
+            "description": "Client Route (`ClientRouteSettings`, FR-1.3): ek taban yolları (`paths`), host ölçütleri (`hosts`) ve başlık ölçütleri (`headers`: `name`, `value`)."
+          },
+          "raw_path": {
+            "type": "boolean",
+            "description": "İstemcinin yazdığı yol baytlarının backend'e iletilmesi; `false` iken yazılmaz. `true` iken geçerli kurallar docs/snapshot-bicimi.md \"Rota eşleşmesi ve iletim\" bölümündedir.",
+            "default": false
+          },
           "timeout_seconds": {
             "type": "integer",
             "format": "int32",
@@ -2827,10 +2971,13 @@
           },
           "endpoints": {
             "type": "array",
-            "description": "Endpoint'ler (`ApiEndpoint`).",
+            "description": "Endpoint'ler (`ApiEndpoint`; alanlar docs/snapshot-bicimi.md \"`proxies[].endpoints[]` (`ApiEndpoint`)\"). `match` değerleri: `path`, `regex` ve `exact`. `soap` (SOAP operasyon listesi, `SoapEndpointSettings`) bu sürümde desteklenmez.",
             "items": {"type": "object"}
           },
-          "upstream": {"type": "object", "description": "Hedef kümesi (`Upstream`)."},
+          "upstream": {
+            "type": "object",
+            "description": "Hedef kümesi (`Upstream`; alanlar docs/snapshot-bicimi.md \"`proxies[].upstream` (`Upstream`)\"). `connection` nesnesinin `client_certificate` alanı hedeflere sunulan istemci sertifikasını, `redirect_preserve_method` ve `redirect_origins` alanları yönlendirme kurallarını ayarlar (FR-2.7). `sticky_session` istemciyi aynı primary hedefe bağlar (FR-2.3). `query_encoding` sorgunun backend'e iletim kipini seçer. `connection` nesnesinin `max_connections` ve `pool_wait_timeout_ms` alanları hedef başına bağlantı kullanan istek sayısını ve en uzun beklemeyi (FR-2.7), `stream_idle_timeout_seconds` alanı SSE gövdesinin hareketsizlik süresini (FR-2.8) sınırlar."
+          },
           "policies": {
             "type": "array",
             "description": "Proxy seviyesindeki yerel politikalar.",
@@ -2841,10 +2988,15 @@
             "description": "Proxy seviyesinde uygulanan global politika kimlikleri.",
             "items": {"type": "string"}
           },
+          "disabled_policies": {
+            "type": ["array", "null"],
+            "description": "Bu proxy'de kapalı olan politikaların kimlikleri (FR-4.5); boş liste `null` ile aynıdır ve yazılmaz. Alan bu sürümde desteklenmez.",
+            "items": {"type": "string"}
+          },
           "error_templates": {"$ref": "#/components/schemas/ErrorTemplates"},
           "error_handling": {
             "type": ["object", "null"],
-            "description": "Upstream yanıtının hata sayılma koşulu (`ErrorHandlingSettings`, FR-2.9)."
+            "description": "Upstream yanıtının hata sayılma koşulu (`ErrorHandlingSettings`, FR-2.9; alanlar docs/snapshot-bicimi.md \"`proxies[].error_handling` (`ErrorHandlingSettings`)\"). `type` değeri `condition` ve `condition` alanı (koşul ağacı, `ConditionSettings`) bu sürümde desteklenmez."
           },
           "proxy_key": {
             "type": ["object", "null"],
@@ -2903,14 +3055,15 @@
         "properties": {
           "content_type": {
             "type": "string",
-            "description": "Yanıtın içerik tipi.",
+            "description": "Yanıtın içerik tipi. `application/soap+xml` bu sürümde desteklenmez.",
             "enum": [
               "application/json",
               "application/problem+json",
               "text/plain",
               "text/html",
               "application/xml",
-              "text/xml"
+              "text/xml",
+              "application/soap+xml"
             ],
             "default": "application/json"
           },
@@ -2933,6 +3086,10 @@
           "config": {
             "type": "object",
             "description": "Türe özgü ayarlar; olduğu gibi yazılır. Verilmezse `{}`."
+          },
+          "condition": {
+            "type": ["object", "null"],
+            "description": "Politikanın çalışma koşulu (`ConditionSettings`, FR-4.5; alanlar docs/snapshot-bicimi.md \"`condition` (`ConditionSettings`)\"); bu sürümde desteklenmez."
           }
         },
         "additionalProperties": false

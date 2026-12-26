@@ -1,4 +1,6 @@
+using System.Net.Sockets;
 using AiConvertor.Core.Outbound;
+using AiConvertor.Gateway.Forwarding;
 using Yarp.ReverseProxy.Forwarder;
 
 namespace AiConvertor.Gateway.Upstreams;
@@ -21,7 +23,10 @@ internal enum UpstreamAttemptKind
     /// <summary>Diğer iletim hataları (ör. bağlantı koptu, bozuk yanıt).</summary>
     TransportFailure,
 
-    /// <summary>Outbound Guard bağlantıyı reddetti; hedefin sağlığı hakkında bilgi vermez.</summary>
+    /// <summary>
+    /// Outbound Guard bağlantıyı reddetti ya da istemci kimliği kullanılamadı (K-041 (g)); istek hedefe gitmemiştir ve
+    /// hedefin sağlığı hakkında bilgi vermez.
+    /// </summary>
     Blocked,
 
     /// <summary>İstemci gitti ya da istemcinin gövdesi hatalı; hedef suçlanmaz.</summary>
@@ -29,6 +34,12 @@ internal enum UpstreamAttemptKind
 
     /// <summary>İsteğin toplam süre sınırı (deadline) doldu; hedef suçlanmaz ve yeniden deneme yapılmaz.</summary>
     DeadlineExceeded,
+
+    /// <summary>
+    /// SSE gövdesinin hareketsizlik sınırı (<c>stream_idle_timeout_seconds</c>) doldu; hedef suçlanmaz ve yeniden deneme
+    /// yapılmaz.
+    /// </summary>
+    StreamIdleTimeout,
 }
 
 /// <summary>
@@ -44,10 +55,14 @@ internal static class UpstreamAttempt
     private const string HpackExceptionName = "System.Net.Http.HPack.HPackDecodingException";
     private const string HpackLimitMessage = "The HTTP headers length exceeded the set limit of ";
 
+    // HTTP istemcisinin iletisi (.NET 10.0.16'da ölçüldü; tr-TR kültüründe de İngilizcedir); bkz.
+    // ExceedsRequestHeaderLimit.
+    private const string RequestHeaderLimitMessage = "The HTTP request headers length exceeded the server limit of ";
+
     /// <summary>
     /// Denemeyi sınıflandırır. Sırayla: istemci iptali, dolmuş deadline, istemci tarafı iletim hatası, Outbound Guard
-    /// reddi, alınan yanıtın durumu, bağlantı hatası, zaman aşımı; kalan hatalar
-    /// <see cref="UpstreamAttemptKind.TransportFailure"/>'dır.
+    /// reddi ya da kullanılamayan istemci kimliği, alınan yanıtın durumu, bağlantı hatası, zaman aşımı; kalan hatalar
+    /// (düşen TLS el sıkışması dahil) <see cref="UpstreamAttemptKind.TransportFailure"/>'dır.
     /// </summary>
     /// <param name="error">YARP'ın döndürdüğü hata.</param>
     /// <param name="exception">YARP'ın hata özelliğindeki istisna; yoksa null.</param>
@@ -78,7 +93,8 @@ internal static class UpstreamAttempt
             return UpstreamAttemptKind.ClientSide;
         }
 
-        if (FindException<OutboundBlockedException>(exception) is not null)
+        if (FindException<OutboundBlockedException>(exception) is not null
+            || FindException<OutboundClientIdentityException>(exception) is not null)
         {
             return UpstreamAttemptKind.Blocked;
         }
@@ -90,9 +106,7 @@ internal static class UpstreamAttempt
 
         // Bağlantı zaman aşımında SocketsHttpHandler iç istisnası TimeoutException olan bir iptal fırlatır; YARP bunu
         // RequestTimedOut olarak bildirir. Bu yüzden bağlantı hatası zaman aşımından önce denetlenir.
-        if (FindException<HttpRequestException>(exception, static e =>
-                e.HttpRequestError is HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError) is not null
-            || FindException<TimeoutException>(exception) is not null)
+        if (IsConnectFailure(exception))
         {
             return UpstreamAttemptKind.ConnectFailure;
         }
@@ -103,8 +117,23 @@ internal static class UpstreamAttempt
     }
 
     /// <summary>
+    /// Bitmeden kesilen SSE kopyasının sınıfı ve iletim hatası (K-042 (j)). Sınıf istemci iptaline bakılmadan verilir:
+    /// kopyalayıcı nedeni kendisi ayırt etmiştir.
+    /// </summary>
+    public static (UpstreamAttemptKind Kind, ForwarderError Error) FromStreamCopy(StreamingCopyResult result) =>
+        result switch
+        {
+            StreamingCopyResult.IdleTimeout => (UpstreamAttemptKind.StreamIdleTimeout, ForwarderError.None),
+            StreamingCopyResult.UpstreamFailure =>
+                (UpstreamAttemptKind.TransportFailure, ForwarderError.ResponseBodyDestination),
+            StreamingCopyResult.ClientAborted => (UpstreamAttemptKind.ClientSide, ForwarderError.ResponseBodyCanceled),
+            _ => throw new ArgumentOutOfRangeException(nameof(result)),
+        };
+
+    /// <summary>
     /// Sınıfı hedef durumu sonucuna çevirir: yanıt 500'ün altındaysa başarı; sunucu hatası, bağlantı hatası, zaman aşımı
-    /// ve iletim hatası başarısızlık; Outbound Guard reddi, istemci tarafı ve dolmuş deadline sonuçsuzdur.
+    /// ve iletim hatası başarısızlık; Outbound Guard reddi, kullanılamayan istemci kimliği, istemci tarafı, dolmuş
+    /// deadline ve dolmuş SSE sınırı sonuçsuzdur.
     /// </summary>
     public static TargetOutcome ToOutcome(UpstreamAttemptKind kind) => kind switch
     {
@@ -132,16 +161,69 @@ internal static class UpstreamAttempt
             : ToOutcome(kind);
 
     /// <summary>
-    /// İletim hatası hedefin sağlığı hakkında bilgi vermiyor mu; true ise deneme sonuçsuzdur. İki durum vardır: YARP isteği
-    /// kuramadı ve hiç göndermedi (<see cref="ForwarderError.RequestCreation"/>) ya da backend 200–499 yanıtı verdi ve
-    /// Gateway başlığı istemciye yazamadı (<see cref="ForwarderError.ResponseHeaders"/>). Yanıt başlığı sınırının aşımı
-    /// ayrı denetlenir (<see cref="ExceedsResponseHeaderLimit"/>). Ayırma yapmaz.
+    /// İletim hatası hedefin sağlığı hakkında bilgi vermiyor mu; true ise deneme sonuçsuzdur. Başlık sınırlarının aşımı
+    /// ayrı denetlenir (<see cref="ExceedsResponseHeaderLimit"/>, <see cref="ExceedsRequestHeaderLimit"/>). Ayırma yapmaz.
+    /// Durumlar:
+    /// <list type="bullet">
+    /// <item>YARP isteği kuramadı ve hiç göndermedi (<see cref="ForwarderError.RequestCreation"/>).</item>
+    /// <item>Backend 200–499 yanıtı verdi ve Gateway başlığı istemciye yazamadı
+    /// (<see cref="ForwarderError.ResponseHeaders"/>).</item>
+    /// <item>Backend istek gövdesini okumadan 200–499 yanıtını tam verdi (<see cref="IsAnsweredUpload"/>).</item>
+    /// <item>HTTP/1.1 bağlantısı istek gövdesi yazılırken yanıtsız koptu. Kopma erken yanıtı siler ve yanıtsız kopmadan
+    /// ayrılamaz. Kopmayı yanıt okuması gördüyse (<see cref="ForwarderError.Request"/>) yalnız büyük gövde sonuçsuzdur.</item>
+    /// </list>
     /// </summary>
     /// <param name="error">YARP'ın döndürdüğü hata.</param>
     /// <param name="acceptedStatus">Kabul edilen backend yanıtının durumu; yanıt kabul edilmediyse 0.</param>
-    internal static bool IsTargetNeutral(ForwarderError error, int acceptedStatus) =>
-        error == ForwarderError.RequestCreation
-        || (error == ForwarderError.ResponseHeaders && acceptedStatus is >= 200 and <= 499);
+    /// <param name="exception">YARP'ın hata özelliğindeki istisna; yoksa null.</param>
+    /// <param name="largeBody">İstek gövdesi soket tamponuna sığmayabilir (<see cref="UpstreamForwarder.HasLargeBody"/>).</param>
+    internal static bool IsTargetNeutral(ForwarderError error, int acceptedStatus, Exception? exception,
+        bool largeBody) => error switch
+        {
+            ForwarderError.RequestCreation => true,
+            ForwarderError.ResponseHeaders => acceptedStatus is >= 200 and <= 499,
+            ForwarderError.RequestBodyDestination => acceptedStatus == 0
+                ? IsHttp1Reset(exception)
+                : IsAnsweredUpload(error, acceptedStatus, exception),
+            // Düşen TLS el sıkışması SecureConnectionError taşır ve hedefin hatası kalır.
+            ForwarderError.Request => acceptedStatus == 0 && largeBody
+                && FindException<HttpRequestException>(exception) is { HttpRequestError: HttpRequestError.Unknown }
+                && IsHttp1Reset(exception),
+            _ => false,
+        };
+
+    /// <summary>
+    /// Backend istek gövdesini sonuna kadar almadan 200–499 yanıtını tam verdi mi (ör. HTTP/2'de erken 404 ya da 413).
+    /// Yanıt geçerlidir: olduğu gibi istemciye bırakılır, yeniden denenmez ve hedefi suçlamaz. YARP yanıt gövdesini
+    /// eksiksiz yazdıysa yalnız istek gövdesinin hatasını bildirir; yanıt gövdesi de koptuysa iki hatayı
+    /// <see cref="AggregateException"/> içinde verir ve yanıt yarımdır.
+    /// </summary>
+    internal static bool IsAnsweredUpload(ForwarderError error, int acceptedStatus, Exception? exception) =>
+        error == ForwarderError.RequestBodyDestination
+        && acceptedStatus is >= 200 and <= 499
+        && exception is not AggregateException;
+
+    // Kurulmuş HTTP/1.1 bağlantısı soket hatasıyla koptu mu (.NET 10.0.16'da ölçüldü): ilk IOException'ın doğrudan iç
+    // istisnası SocketException'dır. HTTP/2'nin kopması iki iç içe IOException verir; akış sıfırlaması ve düzgün kapanış
+    // SocketException taşımaz. İptal, süresi dolan (asılı) hedeftir ve onun hatasıdır.
+    private static bool IsHttp1Reset(Exception? exception) =>
+        !IsConnectFailure(exception)
+        && FindException<OperationCanceledException>(exception) is null
+        && FindException<IOException>(exception) is { InnerException: SocketException };
+
+    private static bool IsConnectFailure(Exception? exception) =>
+        FindException<HttpRequestException>(exception, static e =>
+            e.HttpRequestError is HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError) is not null
+        || FindException<TimeoutException>(exception) is not null;
+
+    /// <summary>
+    /// Deneme TLS bağlantısı kurulamadığı için mi düştü: istemci kimliği kullanılamadı ya da el sıkışma tamamlanmadı.
+    /// İstemci sertifikası sunan upstream'de bu hata <c>ERR-304</c>'tür (K-041 (g)).
+    /// </summary>
+    internal static bool IsTlsFailure(Exception? exception) =>
+        FindException<OutboundClientIdentityException>(exception) is not null
+        || FindException<HttpRequestException>(exception, static e =>
+            e.HttpRequestError == HttpRequestError.SecureConnectionError) is not null;
 
     /// <summary>
     /// Backend yanıt verdi ama yanıt başlıkları (trailer dahil) HTTP istemcisinin sınırını
@@ -152,6 +234,17 @@ internal static class UpstreamAttempt
         FindException<Exception>(exception, static e =>
             e is HttpRequestException { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded }
             || IsHpackLimit(e)) is not null;
+
+    /// <summary>
+    /// HTTP istemcisi isteği, başlıkları HTTP/2 hedefin duyurduğu sınırı (<c>SETTINGS_MAX_HEADER_LIST_SIZE</c>) aştığı için
+    /// göndermeden reddetti mi. .NET bu duruma ayrı bir <see cref="HttpRequestError"/> vermez; onu yalnız ileti ayırır.
+    /// İleti değişirse deneme yine hedefin hatası sayılır. Sınırı sıradan isteği bile kabul etmeyen hedef de bu hatayı
+    /// verir; çağıran isteğin boyutuna ayrıca bakar.
+    /// </summary>
+    internal static bool ExceedsRequestHeaderLimit(ForwarderError error, Exception? exception) =>
+        error == ForwarderError.Request
+        && exception is HttpRequestException { HttpRequestError: HttpRequestError.Unknown, InnerException: null }
+        && exception.Message.StartsWith(RequestHeaderLimitMessage, StringComparison.Ordinal);
 
     // HTTP/2'de tek başına sınırı aşan başlığı HPACK çözücüsü reddeder ve HttpRequestError taşımayan bir iç tip fırlatır.
     // Bozuk HPACK verisi de aynı tiptir ve hedefin hatasıdır; ikisini yalnız ileti ayırır. İleti değişirse deneme yine
